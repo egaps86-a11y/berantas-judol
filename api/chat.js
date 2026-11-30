@@ -38,8 +38,15 @@ export default async function handler(req, res) {
       });
     }
 
+    if (!process.env.GEMINI_API_KEY) {
+      console.error("GEMINI_API_KEY belum tersedia.");
+      return res.status(500).json({
+        error: "Konfigurasi AI belum tersedia."
+      });
+    }
+
     const response = await fetch(
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
       {
         method: "POST",
         headers: {
