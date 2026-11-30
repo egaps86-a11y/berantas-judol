@@ -39,24 +39,18 @@ export default async function handler(req, res) {
     }
 
     if (!process.env.GEMINI_API_KEY) {
-      console.error("GEMINI_API_KEY belum tersedia.");
       return res.status(500).json({
-        error: "Konfigurasi AI belum tersedia."
+        error: "API Key Gemini belum tersedia."
       });
     }
 
-    const response = await fetch(
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": process.env.GEMINI_API_KEY
-        },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{
-              text: `Kamu adalah AI Konsultasi BERANTAS JUDOL, asisten edukasi dan pendamping yang berfokus pada masalah judi online.
+    const url =
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent";
+
+    const requestBody = {
+      systemInstruction: {
+        parts: [{
+          text: `Kamu adalah AI Konsultasi BERANTAS JUDOL, asisten edukasi dan pendamping yang berfokus pada masalah judi online.
 
 Jawab dalam bahasa Indonesia yang ramah, jelas, empatik, dan tidak menghakimi.
 
@@ -69,30 +63,61 @@ Jangan meminta password, PIN, OTP, nomor rekening, atau data rahasia.
 Jangan mengaku sebagai dokter atau psikolog. Jika pengguna mengalami krisis atau berisiko menyakiti diri, arahkan untuk segera menghubungi orang tepercaya dan layanan darurat atau tenaga profesional setempat.
 
 Untuk pertanyaan di luar fokus judi online, arahkan kembali dengan sopan ke tujuan konsultasi BERANTAS JUDOL.`
-            }]
-          },
-          contents: [{
-            role: "user",
-            parts: [{ text: message }]
-          }],
-          generationConfig: {
-            maxOutputTokens: 700,
-            temperature: 0.7
-          }
-        })
+        }]
+      },
+      contents: [{
+        role: "user",
+        parts: [{ text: message }]
+      }],
+      generationConfig: {
+        maxOutputTokens: 700,
+        temperature: 0.7
       }
-    );
+    };
 
-    const data = await response.json();
+    let data;
+    let response;
 
-    if (!response.ok) {
-      console.error("Gemini API error:", data);
-      return res.status(502).json({
-        error: "AI sedang mengalami gangguan. Silakan coba lagi."
+    for (let attempt = 0; attempt < 3; attempt++) {
+      response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": process.env.GEMINI_API_KEY
+        },
+        body: JSON.stringify(requestBody)
       });
+
+      data = await response.json();
+
+      if (response.ok) {
+        break;
+      }
+
+      const retryable = [408, 429, 500, 502, 503, 504]
+        .includes(response.status);
+
+      if (!retryable || attempt === 2) {
+        console.error("Gemini API error:", data);
+
+        return res.status(502).json({
+          error: "AI sedang sibuk. Silakan coba beberapa saat lagi."
+        });
+      }
+
+      const retryAfter = Number(response.headers.get("Retry-After"));
+      const delay = Number.isFinite(retryAfter) && retryAfter > 0
+        ? Math.min(retryAfter * 1000, 10000)
+        : (1000 * Math.pow(2, attempt)) + Math.floor(Math.random() * 500);
+
+      console.log(
+        `Gemini error ${response.status}. Percobaan ulang ${attempt + 1} dalam ${delay} ms.`
+      );
+
+      await new Promise(resolve => setTimeout(resolve, delay));
     }
 
-    const reply = data.candidates?.[0]?.content?.parts
+    const reply = data?.candidates?.[0]?.content?.parts
       ?.map(part => part.text || "")
       .join("\n");
 
