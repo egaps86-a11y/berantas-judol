@@ -4,8 +4,8 @@ import { supabase, supabaseConfigured } from './supabase';
 import {
   ShieldCheck, LogOut, LayoutDashboard, FileText, PlusCircle, RefreshCw,
   Search, Upload, AlertCircle, CheckCircle2, Clock3, XCircle, Eye,
-  ArrowUpRight, LockKeyhole, Mail, ChevronRight, MessageCircle, Send,
-  Mic, Volume2, X, Bot, Square
+  ArrowUpRight, LockKeyhole, Mail, MessageCircle, Send, Mic, Volume2,
+  X, Bot, Square
 } from 'lucide-react';
 
 const STATUS = {
@@ -21,6 +21,14 @@ const categories = [
   'Iklan atau konten',
   'Nomor telepon / WhatsApp',
   'Lainnya'
+];
+
+const MAX_FILE_SIZE = 10 * 1024 * 1024;
+const ALLOWED_FILES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'application/pdf'
 ];
 
 const ticket = () =>
@@ -66,7 +74,9 @@ export default function App() {
       return;
     }
 
-    supabase.auth.getSession().then(({ data }) => {
+    supabase.auth.getSession().then(({ data, error: authError }) => {
+      if (authError) setError(authError.message);
+
       setSession(data.session);
 
       if (data.session) {
@@ -76,18 +86,19 @@ export default function App() {
       }
     });
 
-    const { data: { subscription } } =
-      supabase.auth.onAuthStateChange((_event, next) => {
-        setSession(next);
+    const {
+      data: { subscription }
+    } = supabase.auth.onAuthStateChange((_event, next) => {
+      setSession(next);
 
-        if (next) {
-          loadProfile(next.user.id);
-        } else {
-          setProfile(null);
-          setReports([]);
-          setLoading(false);
-        }
-      });
+      if (next) {
+        loadProfile(next.user.id);
+      } else {
+        setProfile(null);
+        setReports([]);
+        setLoading(false);
+      }
+    });
 
     return () => subscription.unsubscribe();
   }, []);
@@ -96,14 +107,15 @@ export default function App() {
     setLoading(true);
     setError('');
 
-    const { data, error: e } = await supabase
+    const { data, error: profileError } = await supabase
       .from('profiles')
       .select('id,email,role')
       .eq('id', userId)
       .single();
 
-    if (e) {
-      setError(`Profil tidak dapat dibaca: ${e.message}`);
+    if (profileError) {
+      setError(`Profil tidak dapat dibaca: ${profileError.message}`);
+      setProfile(null);
     } else {
       setProfile(data);
     }
@@ -129,12 +141,13 @@ export default function App() {
       query = query.eq('user_id', session.user.id);
     }
 
-    const { data, error: e } = await query;
+    const { data, error: reportError } = await query;
 
-    if (e) {
-      setError(`Laporan gagal dimuat: ${e.message}`);
+    if (reportError) {
+      setError(`Laporan gagal dimuat: ${reportError.message}`);
     } else {
       setReports(data || []);
+      setError('');
     }
 
     setBusy(false);
@@ -150,36 +163,36 @@ export default function App() {
     const email = String(fd.get('email') || '').trim();
     const password = String(fd.get('password') || '');
 
-    if (mode === 'register') {
-      const { data, error: e1 } = await supabase.auth.signUp({
-        email,
-        password,
-        options: {
-          emailRedirectTo: window.location.origin
+    try {
+      if (mode === 'register') {
+        const { data, error: authError } = await supabase.auth.signUp({
+          email,
+          password,
+          options: {
+            emailRedirectTo: window.location.origin
+          }
+        });
+
+        if (authError) throw authError;
+
+        if (data.session) {
+          setMessage('Akun berhasil dibuat. Kamu sudah masuk.');
+        } else {
+          setMessage('Registrasi berhasil. Periksa email untuk konfirmasi sebelum login.');
         }
-      });
-
-      if (e1) {
-        setError(e1.message);
-      } else if (data.session) {
-        setMessage('Akun berhasil dibuat. Kamu sudah masuk.');
       } else {
-        setMessage('Registrasi berhasil. Periksa email untuk konfirmasi sebelum login.');
-      }
-    } else {
-      const { error: e1 } = await supabase.auth.signInWithPassword({
-        email,
-        password
-      });
+        const { error: authError } =
+          await supabase.auth.signInWithPassword({ email, password });
 
-      if (e1) {
-        setError(e1.message);
-      } else {
+        if (authError) throw authError;
+
         setMessage('Login berhasil.');
       }
+    } catch (err) {
+      setError(err.message || 'Autentikasi gagal.');
+    } finally {
+      setBusy(false);
     }
-
-    setBusy(false);
   }
 
   async function logout() {
@@ -192,82 +205,79 @@ export default function App() {
 
   async function submitReport(e) {
     e.preventDefault();
+
+    // Simpan referensi form sebelum proses await.
+    const form = e.currentTarget;
+    const fd = new FormData(form);
+
     setBusy(true);
     setError('');
     setMessage('');
 
-    const fd = new FormData(e.currentTarget);
     let evidencePath = null;
-    const file = fd.get('evidence');
 
-    if (file && file.size > 0) {
-      if (file.size > 10 * 1024 * 1024) {
-        setError('Ukuran bukti maksimal 10 MB.');
-        setBusy(false);
-        return;
+    try {
+      const file = fd.get('evidence');
+
+      if (file && file.size > 0) {
+        if (file.size > MAX_FILE_SIZE) {
+          throw new Error('Ukuran bukti maksimal 10 MB.');
+        }
+
+        if (!ALLOWED_FILES.includes(file.type)) {
+          throw new Error('Format bukti harus JPG, PNG, WEBP, atau PDF.');
+        }
+
+        const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+
+        evidencePath =
+          `${session.user.id}/${crypto.randomUUID()}-${safeName}`;
+
+        const { error: uploadError } = await supabase.storage
+          .from('report-evidence')
+          .upload(evidencePath, file, { upsert: false });
+
+        if (uploadError) {
+          throw new Error(`Bukti gagal diunggah: ${uploadError.message}`);
+        }
       }
 
-      const allowed = [
-        'image/jpeg',
-        'image/png',
-        'image/webp',
-        'application/pdf'
-      ];
+      const payload = {
+        ticket_number: ticket(),
+        user_id: session.user.id,
+        category: fd.get('category'),
+        report_url: String(fd.get('report_url') || '').trim() || null,
+        phone_number: String(fd.get('phone_number') || '').trim() || null,
+        chronology: String(fd.get('chronology') || '').trim(),
+        evidence_url: evidencePath,
+        status: 'menunggu'
+      };
 
-      if (!allowed.includes(file.type)) {
-        setError('Format bukti harus JPG, PNG, WEBP, atau PDF.');
-        setBusy(false);
-        return;
+      const { error: insertError } = await supabase
+        .from('reports')
+        .insert(payload);
+
+      if (insertError) {
+        throw new Error(`Laporan gagal disimpan: ${insertError.message}`);
       }
 
-      evidencePath =
-        `${session.user.id}/${crypto.randomUUID()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      form.reset();
+      setMessage(`Laporan berhasil dikirim. Nomor tiket: ${payload.ticket_number}`);
+      setPage('dashboard');
 
-      const { error: upErr } = await supabase.storage
-        .from('report-evidence')
-        .upload(evidencePath, file, { upsert: false });
+      await loadReports();
 
-      if (upErr) {
-        setError(`Bukti gagal diunggah: ${upErr.message}`);
-        setBusy(false);
-        return;
-      }
-    }
-
-    const payload = {
-      ticket_number: ticket(),
-      user_id: session.user.id,
-      category: fd.get('category'),
-      report_url: String(fd.get('report_url') || '').trim() || null,
-      phone_number: String(fd.get('phone_number') || '').trim() || null,
-      chronology: String(fd.get('chronology') || '').trim(),
-      evidence_url: evidencePath,
-      status: 'menunggu'
-    };
-
-    const { error: e1 } = await supabase
-      .from('reports')
-      .insert(payload);
-
-    if (e1) {
+    } catch (err) {
       if (evidencePath) {
         await supabase.storage
           .from('report-evidence')
           .remove([evidencePath]);
       }
 
-      setError(`Laporan gagal disimpan: ${e1.message}`);
-    } else {
-      setMessage(
-        `Laporan berhasil dikirim. Nomor tiket: ${payload.ticket_number}`
-      );
-
-      e.currentTarget.reset();
-      setPage('dashboard');
-      await loadReports();
+      setError(err.message || 'Terjadi kesalahan saat mengirim laporan.');
+    } finally {
+      setBusy(false);
     }
-
-    setBusy(false);
   }
 
   async function updateStatus(report, status, reason = '') {
@@ -275,7 +285,7 @@ export default function App() {
     setError('');
     setMessage('');
 
-    const { error: e1 } = await supabase
+    const { error: updateError } = await supabase
       .from('reports')
       .update({
         status,
@@ -283,8 +293,8 @@ export default function App() {
       })
       .eq('id', report.id);
 
-    if (e1) {
-      setError(`Status gagal diperbarui: ${e1.message}`);
+    if (updateError) {
+      setError(`Status gagal diperbarui: ${updateError.message}`);
     } else {
       setMessage(`Status tiket ${report.ticket_number} diperbarui.`);
       setSelected(null);
@@ -297,12 +307,12 @@ export default function App() {
   async function viewEvidence(path) {
     if (!path) return;
 
-    const { data, error: e } = await supabase.storage
+    const { data, error: evidenceError } = await supabase.storage
       .from('report-evidence')
       .createSignedUrl(path, 300);
 
-    if (e) {
-      setError(`Bukti tidak dapat dibuka: ${e.message}`);
+    if (evidenceError) {
+      setError(`Bukti tidak dapat dibuka: ${evidenceError.message}`);
     } else {
       window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
     }
@@ -563,9 +573,7 @@ export default function App() {
                               {isAdmin && (
                                 <td>{r.user_id.slice(0, 8)}…</td>
                               )}
-                              <td>
-                                <StatusPill status={r.status} />
-                              </td>
+                              <td><StatusPill status={r.status} /></td>
                               <td>
                                 <button
                                   className="text-btn"
@@ -580,7 +588,10 @@ export default function App() {
 
                         {!filtered.length && (
                           <tr>
-                            <td colSpan={isAdmin ? 6 : 5} className="empty">
+                            <td
+                              colSpan={isAdmin ? 6 : 5}
+                              className="empty"
+                            >
                               Belum ada laporan.
                             </td>
                           </tr>
@@ -605,8 +616,7 @@ export default function App() {
           </div>
 
           <footer>
-            BERANTAS JUDOL <span>•</span> Platform independen untuk edukasi
-            dan pelaporan.
+            BERANTAS JUDOL <span>•</span> Platform independen untuk edukasi dan pelaporan.
           </footer>
         </main>
       </div>
@@ -622,8 +632,7 @@ function ChatWidget() {
   const [messages, setMessages] = useState([
     {
       role: 'assistant',
-      content:
-        'Halo! Saya asisten BERANTAS JUDOL. Kamu bisa bertanya tentang dampak judi online, cara mencari bantuan, atau informasi pelaporan. Ada yang ingin kamu tanyakan?'
+      content: 'Halo! Saya asisten BERANTAS JUDOL. Kamu bisa bertanya tentang dampak judi online, cara mencari bantuan, atau informasi pelaporan. Ada yang ingin kamu tanyakan?'
     }
   ]);
   const [sending, setSending] = useState(false);
@@ -632,16 +641,12 @@ function ChatWidget() {
   const [speaking, setSpeaking] = useState(false);
 
   async function sendMessage(event) {
-    if (event) event.preventDefault();
+    event.preventDefault();
 
     const message = input.trim();
     if (!message || sending) return;
 
-    setMessages(prev => [
-      ...prev,
-      { role: 'user', content: message }
-    ]);
-
+    setMessages(prev => [...prev, { role: 'user', content: message }]);
     setInput('');
     setSending(true);
     setVoiceError('');
@@ -666,13 +671,9 @@ function ChatWidget() {
         data.response ||
         data.answer ||
         data.text ||
-        data.candidates?.[0]?.content?.parts
-          ?.map(p => p.text || '')
-          .join('\n');
+        data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('\n');
 
-      if (!answer) {
-        throw new Error('Jawaban AI kosong. Coba kirim pertanyaan sekali lagi.');
-      }
+      if (!answer) throw new Error('Jawaban AI kosong. Coba lagi.');
 
       setMessages(prev => [
         ...prev,
@@ -696,9 +697,7 @@ function ChatWidget() {
       window.SpeechRecognition || window.webkitSpeechRecognition;
 
     if (!SpeechRecognition) {
-      setVoiceError(
-        'Fitur mikrofon belum didukung browser ini. Coba gunakan Chrome atau Edge.'
-      );
+      setVoiceError('Mikrofon belum didukung browser ini. Coba Chrome atau Edge.');
       return;
     }
 
@@ -743,8 +742,8 @@ function ChatWidget() {
     utterance.pitch = 0.88;
 
     const voices = window.speechSynthesis.getVoices();
-    const indo = voices.filter(
-      v => v.lang && v.lang.toLowerCase().startsWith('id')
+    const indo = voices.filter(v =>
+      v.lang && v.lang.toLowerCase().startsWith('id')
     );
     const maleHint = /male|andika|dimas|raka|guy|man/i;
 
@@ -766,20 +765,13 @@ function ChatWidget() {
   return (
     <div className="bj-chat-root">
       {open && (
-        <section
-          className="bj-chat-panel"
-          aria-label="Chatbot BERANTAS JUDOL"
-        >
+        <section className="bj-chat-panel" aria-label="Chatbot BERANTAS JUDOL">
           <header className="bj-chat-head">
-            <div className="bj-chat-avatar">
-              <Bot size={19} />
-            </div>
-
+            <div className="bj-chat-avatar"><Bot size={19} /></div>
             <div className="bj-chat-title">
               <strong>Asisten BERANTAS JUDOL</strong>
               <span><i /> Siap membantu</span>
             </div>
-
             <button
               className="bj-chat-close"
               onClick={() => {
@@ -794,13 +786,9 @@ function ChatWidget() {
 
           <div className="bj-chat-messages" aria-live="polite">
             {messages.map((m, i) => (
-              <div
-                className={`bj-chat-row ${m.role}`}
-                key={i}
-              >
+              <div className={`bj-chat-row ${m.role}`} key={i}>
                 <div className="bj-chat-bubble">
                   {m.content}
-
                   {m.role === 'assistant' && (
                     <button
                       className="bj-chat-read"
@@ -832,7 +820,7 @@ function ChatWidget() {
             <button
               type="button"
               className={`bj-chat-tool ${listening ? 'active' : ''}`}
-              onClick={listening ? undefined : startListening}
+              onClick={startListening}
               title="Gunakan mikrofon"
               disabled={listening}
             >
@@ -885,24 +873,20 @@ function SetupScreen() {
   return (
     <div className="center-screen">
       <div className="setup-card">
-        <div className="brand-mark large">
-          <ShieldCheck size={30} />
-        </div>
+        <div className="brand-mark large"><ShieldCheck size={30} /></div>
         <p className="eyebrow">KONFIGURASI APLIKASI</p>
         <h1>Hubungkan Supabase</h1>
         <p>
-          Aplikasi sudah dibuat. Tambahkan Project URL dan Publishable/anon
-          key melalui Environment Variables di Vercel.
+          Tambahkan Project URL dan Publishable/anon key melalui Environment Variables di Vercel.
         </p>
         <ol>
           <li>Buka Project Settings → Environment Variables.</li>
-          <li>Tambahkan <code>VITE_SUPABASE_URL</code>.</li>
-          <li>Tambahkan <code>VITE_SUPABASE_ANON_KEY</code>.</li>
+          <li>Tambahkan VITE_SUPABASE_URL.</li>
+          <li>Tambahkan VITE_SUPABASE_ANON_KEY.</li>
           <li>Redeploy aplikasi.</li>
         </ol>
         <Notice>
-          Gunakan Publishable key atau anon public key. Jangan pernah
-          memasukkan service_role atau secret key.
+          Gunakan Publishable key atau anon public key. Jangan pernah memasukkan service_role atau secret key.
         </Notice>
       </div>
     </div>
@@ -914,9 +898,7 @@ function AuthScreen({ mode, setMode, onSubmit, busy, error, message }) {
     <div className="auth-page">
       <div className="auth-visual">
         <div className="visual-grid" />
-        <div className="hero-shield">
-          <ShieldCheck size={100} />
-        </div>
+        <div className="hero-shield"><ShieldCheck size={100} /></div>
         <p className="eyebrow">BERSAMA LAWAN JUDI ONLINE</p>
         <h1>
           STOP JUDI ONLINE,
@@ -924,34 +906,22 @@ function AuthScreen({ mode, setMode, onSubmit, busy, error, message }) {
           <em>SELAMATKAN MASA DEPAN!</em>
         </h1>
         <p className="visual-copy">
-          Ruang pelaporan dan pemantauan yang aman, transparan, dan
-          bertanggung jawab.
+          Ruang pelaporan dan pemantauan yang aman, transparan, dan bertanggung jawab.
         </p>
-        <div className="visual-foot">
-          PLATFORM INDEPENDEN • BERANTAS JUDOL
-        </div>
+        <div className="visual-foot">PLATFORM INDEPENDEN • BERANTAS JUDOL</div>
       </div>
 
       <div className="auth-side">
         <div className="auth-card">
           <div className="brand">
-            <div className="brand-mark">
-              <ShieldCheck size={24} />
-            </div>
-            <div>
-              <b>BERANTAS</b>
-              <span>JUDOL</span>
-            </div>
+            <div className="brand-mark"><ShieldCheck size={24} /></div>
+            <div><b>BERANTAS</b><span>JUDOL</span></div>
           </div>
 
           <p className="eyebrow">
             {mode === 'login' ? 'SELAMAT DATANG KEMBALI' : 'BUAT AKUN BARU'}
           </p>
-
-          <h2>
-            {mode === 'login' ? 'Masuk ke akun' : 'Daftar sebagai Member'}
-          </h2>
-
+          <h2>{mode === 'login' ? 'Masuk ke akun' : 'Daftar sebagai Member'}</h2>
           <p className="muted">
             {mode === 'login'
               ? 'Masukkan email dan kata sandi untuk melanjutkan.'
@@ -990,40 +960,27 @@ function AuthScreen({ mode, setMode, onSubmit, busy, error, message }) {
                 minLength="6"
                 required
                 autoComplete={
-                  mode === 'login'
-                    ? 'current-password'
-                    : 'new-password'
+                  mode === 'login' ? 'current-password' : 'new-password'
                 }
               />
             </div>
 
             <button className="btn primary full" disabled={busy}>
-              {busy
-                ? 'Memproses...'
-                : mode === 'login'
-                  ? 'Masuk'
-                  : 'Daftar Member'}
+              {busy ? 'Memproses...' : mode === 'login' ? 'Masuk' : 'Daftar Member'}
               <ArrowUpRight size={17} />
             </button>
           </form>
 
           <div className="switch-auth">
-            {mode === 'login'
-              ? 'Belum punya akun?'
-              : 'Sudah punya akun?'}
+            {mode === 'login' ? 'Belum punya akun?' : 'Sudah punya akun?'}
             {' '}
-            <button
-              onClick={() =>
-                setMode(mode === 'login' ? 'register' : 'login')
-              }
-            >
+            <button onClick={() => setMode(mode === 'login' ? 'register' : 'login')}>
               {mode === 'login' ? 'Daftar' : 'Masuk'}
             </button>
           </div>
 
           <p className="auth-note">
-            Akun Admin dibuat dan diberi role oleh pengelola. Pendaftaran
-            publik hanya menghasilkan akun Member.
+            Akun Admin dibuat dan diberi role oleh pengelola. Pendaftaran publik hanya menghasilkan akun Member.
           </p>
         </div>
       </div>
@@ -1032,14 +989,59 @@ function AuthScreen({ mode, setMode, onSubmit, busy, error, message }) {
 }
 
 function NewReport({ onSubmit, busy }) {
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [previewUrl, setPreviewUrl] = useState('');
+
+  useEffect(() => {
+    if (!selectedFile || !selectedFile.type.startsWith('image/')) {
+      setPreviewUrl('');
+      return;
+    }
+
+    const url = URL.createObjectURL(selectedFile);
+    setPreviewUrl(url);
+
+    return () => URL.revokeObjectURL(url);
+  }, [selectedFile]);
+
+  function handleFileChange(e) {
+    const file = e.target.files?.[0];
+
+    if (!file) {
+      setSelectedFile(null);
+      return;
+    }
+
+    if (file.size > MAX_FILE_SIZE) {
+      alert('Ukuran file maksimal 10 MB.');
+      e.target.value = '';
+      setSelectedFile(null);
+      return;
+    }
+
+    if (!ALLOWED_FILES.includes(file.type)) {
+      alert('Format file harus JPG, PNG, WEBP, atau PDF.');
+      e.target.value = '';
+      setSelectedFile(null);
+      return;
+    }
+
+    setSelectedFile(file);
+  }
+
+  function clearFile() {
+    setSelectedFile(null);
+    const input = document.querySelector('input[name="evidence"]');
+    if (input) input.value = '';
+  }
+
   return (
     <section className="panel form-panel">
       <div className="panel-head">
         <div>
           <h2>Formulir Pengaduan</h2>
           <p>
-            Isi informasi yang kamu ketahui. Jangan mengirimkan kata sandi
-            atau PIN pribadi.
+            Isi informasi yang kamu ketahui. Jangan mengirimkan kata sandi atau PIN pribadi.
           </p>
         </div>
       </div>
@@ -1049,9 +1051,7 @@ function NewReport({ onSubmit, busy }) {
           <div>
             <label>Kategori laporan *</label>
             <select name="category" required>
-              {categories.map(c => (
-                <option key={c}>{c}</option>
-              ))}
+              {categories.map(c => <option key={c}>{c}</option>)}
             </select>
           </div>
 
@@ -1065,25 +1065,69 @@ function NewReport({ onSubmit, busy }) {
 
           <div>
             <label>Nomor telepon (jika relevan)</label>
-            <input
-              name="phone_number"
-              placeholder="08xxxxxxxxxx"
-            />
+            <input name="phone_number" placeholder="08xxxxxxxxxx" />
           </div>
 
           <div>
             <label>Bukti pendukung (opsional)</label>
             <label className="upload">
               <Upload size={18} />
-              <span>
-                Pilih file JPG, PNG, WEBP, PDF (maks. 10 MB)
-              </span>
+              <span>Pilih file JPG, PNG, WEBP, PDF (maks. 10 MB)</span>
               <input
                 name="evidence"
                 type="file"
                 accept=".jpg,.jpeg,.png,.webp,.pdf"
+                onChange={handleFileChange}
               />
             </label>
+
+            {selectedFile && (
+              <div
+                style={{
+                  marginTop: '12px',
+                  padding: '12px',
+                  border: '1px solid #444',
+                  borderRadius: '10px'
+                }}
+              >
+                <b>{selectedFile.name}</b>
+
+                <p style={{ margin: '6px 0', color: '#aaa' }}>
+                  Ukuran: {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB
+                </p>
+
+                {previewUrl && (
+                  <img
+                    src={previewUrl}
+                    alt="Pratinjau bukti"
+                    style={{
+                      display: 'block',
+                      maxWidth: '100%',
+                      maxHeight: '220px',
+                      objectFit: 'contain',
+                      marginTop: '10px',
+                      borderRadius: '8px'
+                    }}
+                  />
+                )}
+
+                {selectedFile.type === 'application/pdf' && (
+                  <p style={{ color: '#ddd' }}>
+                    <FileText size={16} />
+                    {' '}Dokumen PDF siap diunggah.
+                  </p>
+                )}
+
+                <button
+                  type="button"
+                  className="btn secondary"
+                  style={{ marginTop: '10px' }}
+                  onClick={clearFile}
+                >
+                  Hapus bukti
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="wide">
@@ -1100,10 +1144,8 @@ function NewReport({ onSubmit, busy }) {
 
         <div className="form-actions">
           <span className="muted small">
-            Data laporan hanya dapat dilihat oleh pemilik laporan dan Admin
-            sesuai kebijakan akses.
+            Data laporan hanya dapat dilihat oleh pemilik laporan dan Admin sesuai kebijakan akses.
           </span>
-
           <button className="btn primary" disabled={busy}>
             {busy ? 'Mengirim...' : 'Kirim Laporan'}
             <ArrowUpRight size={17} />
@@ -1126,31 +1168,18 @@ function Stat({ title, value, icon }) {
   );
 }
 
-function ReportDetail({
-  report,
-  isAdmin,
-  onClose,
-  onStatus,
-  onEvidence,
-  busy
-}) {
+function ReportDetail({ report, isAdmin, onClose, onStatus, onEvidence, busy }) {
   const [reason, setReason] = useState('');
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div
-        className="detail-modal"
-        onClick={e => e.stopPropagation()}
-      >
+      <div className="detail-modal" onClick={e => e.stopPropagation()}>
         <div className="modal-head">
           <div>
             <p className="eyebrow">DETAIL PENGADUAN</p>
             <h2>{report.ticket_number}</h2>
           </div>
-
-          <button className="btn icon-btn" onClick={onClose}>
-            ×
-          </button>
+          <button className="btn icon-btn" onClick={onClose}>×</button>
         </div>
 
         <div className="detail-grid">
@@ -1158,27 +1187,22 @@ function ReportDetail({
             <span>Kategori</span>
             <b>{report.category}</b>
           </div>
-
           <div>
             <span>Tanggal</span>
             <b>{new Date(report.created_at).toLocaleString('id-ID')}</b>
           </div>
-
           <div>
             <span>Status</span>
             <StatusPill status={report.status} />
           </div>
-
           <div>
             <span>URL / Identitas</span>
             <b>{report.report_url || '-'}</b>
           </div>
-
           <div>
             <span>Nomor telepon</span>
             <b>{report.phone_number || '-'}</b>
           </div>
-
           <div className="wide">
             <span>Kronologi</span>
             <p>{report.chronology}</p>
@@ -1205,7 +1229,6 @@ function ReportDetail({
         {isAdmin && (
           <div className="admin-actions">
             <label>Ubah status laporan</label>
-
             <div className="status-actions">
               {['menunggu', 'diproses', 'selesai'].map(s => (
                 <button
@@ -1220,14 +1243,12 @@ function ReportDetail({
             </div>
 
             <label>Alasan jika ditolak</label>
-
             <textarea
               rows="2"
               value={reason}
               onChange={e => setReason(e.target.value)}
               placeholder="Tuliskan alasan penolakan..."
             />
-
             <button
               className="btn danger"
               disabled={busy || !reason.trim()}
