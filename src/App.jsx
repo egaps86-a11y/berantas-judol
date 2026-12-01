@@ -1290,18 +1290,17 @@ function StatusLookup({ onSubmit, loading, result, checked }) {
    STATISTICS
    ========================================= */
 
-function Stat({ title, value, icon: Icon }) {
+function Stat({ title, value, icon }) {
   return (
     <div className="stat-card">
       <div className="stat-info">
         <span className="muted">{title}</span>
         <strong>{value}</strong>
       </div>
-      {Icon && <Icon size={25} />}
+      {icon}
     </div>
   );
 }
-
 /* =========================================
    REPORT DETAIL
    ========================================= */
