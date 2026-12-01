@@ -1,4 +1,3 @@
-
 import React, { useEffect, useMemo, useState } from 'react';
 import { supabase, supabaseConfigured } from './supabase';
 import {
@@ -206,7 +205,6 @@ export default function App() {
   async function submitReport(e) {
     e.preventDefault();
 
-    // Simpan referensi form sebelum proses await.
     const form = e.currentTarget;
     const fd = new FormData(form);
 
@@ -335,6 +333,11 @@ export default function App() {
       ),
     [reports, search]
   );
+
+  // Mode khusus Canva: tampilkan chatbot saja tanpa login atau dashboard.
+  if (new URLSearchParams(window.location.search).get('embed') === 'chat') {
+    return <ChatWidget standalone />;
+  }
 
   if (!supabaseConfigured) {
     return (
@@ -625,9 +628,8 @@ export default function App() {
     </>
   );
 }
-
-function ChatWidget() {
-  const [open, setOpen] = useState(false);
+function ChatWidget({ standalone = false }) {
+  const [open, setOpen] = useState(standalone);
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState([
     {
@@ -763,25 +765,31 @@ function ChatWidget() {
   }
 
   return (
-    <div className="bj-chat-root">
+    <div className={`bj-chat-root ${standalone ? 'bj-chat-standalone' : ''}`}>
       {open && (
         <section className="bj-chat-panel" aria-label="Chatbot BERANTAS JUDOL">
           <header className="bj-chat-head">
-            <div className="bj-chat-avatar"><Bot size={19} /></div>
+            <div className="bj-chat-avatar">
+              <Bot size={19} />
+            </div>
+
             <div className="bj-chat-title">
               <strong>Asisten BERANTAS JUDOL</strong>
               <span><i /> Siap membantu</span>
             </div>
-            <button
-              className="bj-chat-close"
-              onClick={() => {
-                setOpen(false);
-                stopSpeaking();
-              }}
-              aria-label="Tutup chatbot"
-            >
-              <X size={19} />
-            </button>
+
+            {!standalone && (
+              <button
+                className="bj-chat-close"
+                onClick={() => {
+                  setOpen(false);
+                  stopSpeaking();
+                }}
+                aria-label="Tutup chatbot"
+              >
+                <X size={19} />
+              </button>
+            )}
           </header>
 
           <div className="bj-chat-messages" aria-live="polite">
@@ -789,6 +797,7 @@ function ChatWidget() {
               <div className={`bj-chat-row ${m.role}`} key={i}>
                 <div className="bj-chat-bubble">
                   {m.content}
+
                   {m.role === 'assistant' && (
                     <button
                       className="bj-chat-read"
@@ -850,14 +859,16 @@ function ChatWidget() {
         </section>
       )}
 
-      <button
-        className={`bj-chat-launch ${open ? 'is-open' : ''}`}
-        onClick={() => setOpen(v => !v)}
-        aria-label={open ? 'Tutup chatbot' : 'Buka chatbot'}
-      >
-        {open ? <X size={22} /> : <MessageCircle size={23} />}
-        <span>{open ? 'Tutup' : 'Tanya AI'}</span>
-      </button>
+      {!standalone && (
+        <button
+          className={`bj-chat-launch ${open ? 'is-open' : ''}`}
+          onClick={() => setOpen(v => !v)}
+          aria-label={open ? 'Tutup chatbot' : 'Buka chatbot'}
+        >
+          {open ? <X size={22} /> : <MessageCircle size={23} />}
+          <span>{open ? 'Tutup' : 'Tanya AI'}</span>
+        </button>
+      )}
 
       {speaking && (
         <button className="bj-chat-stop" onClick={stopSpeaking}>
@@ -873,7 +884,9 @@ function SetupScreen() {
   return (
     <div className="center-screen">
       <div className="setup-card">
-        <div className="brand-mark large"><ShieldCheck size={30} /></div>
+        <div className="brand-mark large">
+          <ShieldCheck size={30} />
+        </div>
         <p className="eyebrow">KONFIGURASI APLIKASI</p>
         <h1>Hubungkan Supabase</h1>
         <p>
@@ -898,7 +911,9 @@ function AuthScreen({ mode, setMode, onSubmit, busy, error, message }) {
     <div className="auth-page">
       <div className="auth-visual">
         <div className="visual-grid" />
-        <div className="hero-shield"><ShieldCheck size={100} /></div>
+        <div className="hero-shield">
+          <ShieldCheck size={100} />
+        </div>
         <p className="eyebrow">BERSAMA LAWAN JUDI ONLINE</p>
         <h1>
           STOP JUDI ONLINE,
@@ -914,7 +929,9 @@ function AuthScreen({ mode, setMode, onSubmit, busy, error, message }) {
       <div className="auth-side">
         <div className="auth-card">
           <div className="brand">
-            <div className="brand-mark"><ShieldCheck size={24} /></div>
+            <div className="brand-mark">
+              <ShieldCheck size={24} />
+            </div>
             <div><b>BERANTAS</b><span>JUDOL</span></div>
           </div>
 
@@ -987,168 +1004,159 @@ function AuthScreen({ mode, setMode, onSubmit, busy, error, message }) {
     </div>
   );
 }
+function NewReport({ onSubmit, loading }) {
+  const [preview, setPreview] = useState(null);
+  const [fileSize, setFileSize] = useState("");
 
-function NewReport({ onSubmit, busy }) {
-  const [selectedFile, setSelectedFile] = useState(null);
-  const [previewUrl, setPreviewUrl] = useState('');
-
-  useEffect(() => {
-    if (!selectedFile || !selectedFile.type.startsWith('image/')) {
-      setPreviewUrl('');
-      return;
-    }
-
-    const url = URL.createObjectURL(selectedFile);
-    setPreviewUrl(url);
-
-    return () => URL.revokeObjectURL(url);
-  }, [selectedFile]);
-
-  function handleFileChange(e) {
-    const file = e.target.files?.[0];
+  function handleFileChange(event) {
+    const file = event.target.files?.[0];
 
     if (!file) {
-      setSelectedFile(null);
+      setPreview(null);
+      setFileSize("");
       return;
     }
 
-    if (file.size > MAX_FILE_SIZE) {
-      alert('Ukuran file maksimal 10 MB.');
-      e.target.value = '';
-      setSelectedFile(null);
+    const allowedTypes = [
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+      "application/pdf",
+    ];
+
+    if (!allowedTypes.includes(file.type)) {
+      alert("Format bukti harus JPG, PNG, WEBP, atau PDF.");
+      event.target.value = "";
+      setPreview(null);
+      setFileSize("");
       return;
     }
 
-    if (!ALLOWED_FILES.includes(file.type)) {
-      alert('Format file harus JPG, PNG, WEBP, atau PDF.');
-      e.target.value = '';
-      setSelectedFile(null);
+    if (file.size > 10 * 1024 * 1024) {
+      alert("Ukuran file maksimal 10 MB.");
+      event.target.value = "";
+      setPreview(null);
+      setFileSize("");
       return;
     }
 
-    setSelectedFile(file);
-  }
+    setFileSize(`${(file.size / 1024 / 1024).toFixed(2)} MB`);
 
-  function clearFile() {
-    setSelectedFile(null);
-    const input = document.querySelector('input[name="evidence"]');
-    if (input) input.value = '';
+    if (file.type.startsWith("image/")) {
+      setPreview(URL.createObjectURL(file));
+    } else {
+      setPreview("pdf");
+    }
   }
 
   return (
-    <section className="panel form-panel">
+    <section className="form-panel">
       <div className="panel-head">
         <div>
-          <h2>Formulir Pengaduan</h2>
-          <p>
-            Isi informasi yang kamu ketahui. Jangan mengirimkan kata sandi atau PIN pribadi.
+          <h2>Buat Laporan</h2>
+          <p className="muted">
+            Sampaikan laporan terkait aktivitas judi online.
           </p>
         </div>
+        <FileText size={24} />
       </div>
 
       <form className="report-form" onSubmit={onSubmit}>
         <div className="form-grid">
-          <div>
-            <label>Kategori laporan *</label>
-            <select name="category" required>
-              {categories.map(c => <option key={c}>{c}</option>)}
+          <label>
+            Kategori laporan
+            <select name="category" required defaultValue="">
+              <option value="" disabled>
+                Pilih kategori
+              </option>
+              {categories.map((category) => (
+                <option key={category} value={category}>
+                  {category}
+                </option>
+              ))}
             </select>
-          </div>
+          </label>
 
-          <div>
-            <label>URL / Identitas terkait</label>
+          <label>
+            Tautan situs atau akun terkait
             <input
               name="report_url"
-              placeholder="https://... atau nama akun"
+              type="text"
+              placeholder="https:// atau nama akun"
+              required
             />
-          </div>
+          </label>
 
-          <div>
-            <label>Nomor telepon (jika relevan)</label>
-            <input name="phone_number" placeholder="08xxxxxxxxxx" />
-          </div>
+          <label>
+            Nomor telepon terkait (jika ada)
+            <input
+              name="phone_number"
+              type="tel"
+              placeholder="Contoh: 08xxxxxxxxxx"
+            />
+          </label>
 
-          <div>
-            <label>Bukti pendukung (opsional)</label>
-            <label className="upload">
-              <Upload size={18} />
-              <span>Pilih file JPG, PNG, WEBP, PDF (maks. 10 MB)</span>
+          <label className="full-width">
+            Kronologi laporan
+            <textarea
+              name="chronology"
+              rows="6"
+              placeholder="Jelaskan kejadian, waktu, dan informasi pendukung secara lengkap..."
+              required
+            />
+          </label>
+
+          <label className="full-width">
+            Bukti pendukung
+            <div className="upload">
+              <Upload size={22} />
+              <span>Pilih file bukti</span>
+              <small>JPG, PNG, WEBP, atau PDF. Maksimal 10 MB.</small>
               <input
                 name="evidence"
                 type="file"
                 accept=".jpg,.jpeg,.png,.webp,.pdf"
                 onChange={handleFileChange}
               />
-            </label>
+            </div>
 
-            {selectedFile && (
-              <div
-                style={{
-                  marginTop: '12px',
-                  padding: '12px',
-                  border: '1px solid #444',
-                  borderRadius: '10px'
-                }}
-              >
-                <b>{selectedFile.name}</b>
+            {fileSize && (
+              <p className="small muted">
+                Ukuran file: {fileSize}
+              </p>
+            )}
 
-                <p style={{ margin: '6px 0', color: '#aaa' }}>
-                  Ukuran: {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB
-                </p>
-
-                {previewUrl && (
+            {preview && (
+              <div className="evidence-preview">
+                {preview === "pdf" ? (
+                  <div className="notice">
+                    <FileText size={20} />
+                    Bukti PDF berhasil dipilih.
+                  </div>
+                ) : (
                   <img
-                    src={previewUrl}
-                    alt="Pratinjau bukti"
+                    src={preview}
+                    alt="Pratinjau bukti laporan"
                     style={{
-                      display: 'block',
-                      maxWidth: '100%',
-                      maxHeight: '220px',
-                      objectFit: 'contain',
-                      marginTop: '10px',
-                      borderRadius: '8px'
+                      maxWidth: "220px",
+                      maxHeight: "180px",
+                      objectFit: "contain",
+                      borderRadius: "8px",
                     }}
                   />
                 )}
-
-                {selectedFile.type === 'application/pdf' && (
-                  <p style={{ color: '#ddd' }}>
-                    <FileText size={16} />
-                    {' '}Dokumen PDF siap diunggah.
-                  </p>
-                )}
-
-                <button
-                  type="button"
-                  className="btn secondary"
-                  style={{ marginTop: '10px' }}
-                  onClick={clearFile}
-                >
-                  Hapus bukti
-                </button>
               </div>
             )}
-          </div>
-
-          <div className="wide">
-            <label>Kronologi / keterangan laporan *</label>
-            <textarea
-              name="chronology"
-              rows="6"
-              required
-              minLength="10"
-              placeholder="Jelaskan informasi, waktu, dan kronologi yang diketahui..."
-            />
-          </div>
+          </label>
         </div>
 
         <div className="form-actions">
-          <span className="muted small">
-            Data laporan hanya dapat dilihat oleh pemilik laporan dan Admin sesuai kebijakan akses.
-          </span>
-          <button className="btn primary" disabled={busy}>
-            {busy ? 'Mengirim...' : 'Kirim Laporan'}
-            <ArrowUpRight size={17} />
+          <button
+            className="btn btn-primary"
+            type="submit"
+            disabled={loading}
+          >
+            {loading ? "Mengirim..." : "Kirim Laporan"}
           </button>
         </div>
       </form>
@@ -1156,108 +1164,145 @@ function NewReport({ onSubmit, busy }) {
   );
 }
 
-function Stat({ title, value, icon }) {
+function Stat({ title, value, icon: Icon }) {
   return (
     <div className="stat-card">
-      <div className="stat-icon">{icon}</div>
-      <div>
-        <span>{title}</span>
+      <div className="stat-info">
+        <span className="muted">{title}</span>
         <strong>{value}</strong>
       </div>
+      {Icon && <Icon size={25} />}
     </div>
   );
 }
 
-function ReportDetail({ report, isAdmin, onClose, onStatus, onEvidence, busy }) {
-  const [reason, setReason] = useState('');
+function ReportDetail({
+  report,
+  isAdmin,
+  onClose,
+  onStatus,
+  onEvidence,
+  busy,
+}) {
+  if (!report) return null;
+
+  const date = report.created_at
+    ? new Date(report.created_at).toLocaleString("id-ID")
+    : "-";
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="detail-modal" onClick={e => e.stopPropagation()}>
+    <div className="detail-modal">
+      <div className="modal-content">
         <div className="modal-head">
           <div>
-            <p className="eyebrow">DETAIL PENGADUAN</p>
-            <h2>{report.ticket_number}</h2>
+            <h2>Detail Laporan</h2>
+            <p className="muted">
+              Nomor tiket: {report.ticket_number || "-"}
+            </p>
           </div>
-          <button className="btn icon-btn" onClick={onClose}>×</button>
+
+          <button
+            className="btn btn-secondary"
+            type="button"
+            onClick={onClose}
+          >
+            <X size={18} />
+          </button>
         </div>
 
         <div className="detail-grid">
           <div>
-            <span>Kategori</span>
-            <b>{report.category}</b>
+            <span className="muted small">Kategori</span>
+            <strong>{report.category || "-"}</strong>
           </div>
+
           <div>
-            <span>Tanggal</span>
-            <b>{new Date(report.created_at).toLocaleString('id-ID')}</b>
+            <span className="muted small">Status</span>
+            <strong>{report.status || "menunggu"}</strong>
           </div>
+
           <div>
-            <span>Status</span>
-            <StatusPill status={report.status} />
+            <span className="muted small">Tanggal laporan</span>
+            <strong>{date}</strong>
           </div>
+
           <div>
-            <span>URL / Identitas</span>
-            <b>{report.report_url || '-'}</b>
+            <span className="muted small">Nomor telepon</span>
+            <strong>{report.phone_number || "-"}</strong>
           </div>
-          <div>
-            <span>Nomor telepon</span>
-            <b>{report.phone_number || '-'}</b>
+
+          <div className="full-width">
+            <span className="muted small">Tautan terkait</span>
+            <p>{report.report_url || "-"}</p>
           </div>
-          <div className="wide">
-            <span>Kronologi</span>
-            <p>{report.chronology}</p>
+
+          <div className="full-width">
+            <span className="muted small">Kronologi</span>
+            <p className="report-chronology">
+              {report.chronology || "-"}
+            </p>
           </div>
 
           {report.rejection_reason && (
-            <div className="wide">
-              <span>Alasan penolakan</span>
+            <div className="full-width">
+              <span className="muted small">Alasan penolakan</span>
               <p>{report.rejection_reason}</p>
+            </div>
+          )}
+
+          {report.evidence_url && (
+            <div className="full-width">
+              <span className="muted small">Bukti pendukung</span>
+              <button
+                className="btn btn-secondary evidence-btn"
+                type="button"
+                onClick={() => onEvidence(report.evidence_url)}
+              >
+                <Eye size={17} />
+                Lihat Bukti
+              </button>
             </div>
           )}
         </div>
 
-        {report.evidence_url && (
-          <button
-            className="text-btn evidence-btn"
-            onClick={() => onEvidence(report.evidence_url)}
-          >
-            <Eye size={16} />
-            Lihat bukti pendukung
-          </button>
-        )}
-
         {isAdmin && (
           <div className="admin-actions">
-            <label>Ubah status laporan</label>
-            <div className="status-actions">
-              {['menunggu', 'diproses', 'selesai'].map(s => (
-                <button
-                  key={s}
-                  disabled={busy || report.status === s}
-                  className="btn secondary"
-                  onClick={() => onStatus(report, s)}
-                >
-                  {STATUS[s].label}
-                </button>
-              ))}
-            </div>
+            <h3>Kelola Status Laporan</h3>
+            <p className="muted small">
+              Pilih status terbaru untuk laporan ini.
+            </p>
 
-            <label>Alasan jika ditolak</label>
-            <textarea
-              rows="2"
-              value={reason}
-              onChange={e => setReason(e.target.value)}
-              placeholder="Tuliskan alasan penolakan..."
-            />
-            <button
-              className="btn danger"
-              disabled={busy || !reason.trim()}
-              onClick={() => onStatus(report, 'ditolak', reason)}
-            >
-              Tolak laporan
-            </button>
+            <div className="status-actions">
+              {["menunggu", "diproses", "selesai", "ditolak"].map(
+                (status) => (
+                  <button
+                    key={status}
+                    type="button"
+                    className={`btn ${
+                      report.status === status
+                        ? "btn-primary"
+                        : "btn-secondary"
+                    }`}
+                    disabled={busy || report.status === status}
+                    onClick={() => onStatus(report, status)}
+                  >
+                    {status.charAt(0).toUpperCase() + status.slice(1)}
+                  </button>
+                )
+              )}
+            </div>
           </div>
         )}
+
+        <div className="form-actions">
+          <button
+            className="btn btn-secondary"
+            type="button"
+            onClick={onClose}
+          >
+            Tutup
+          </button>
+        </div>
       </div>
     </div>
   );
