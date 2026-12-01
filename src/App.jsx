@@ -1,13 +1,21 @@
-import React, { useEffect, useState } from 'react';
+
+import React, { useEffect, useMemo, useState } from 'react';
 import { supabase, supabaseConfigured } from './supabase';
 import {
-  ShieldCheck, MessageCircle, Send, Mic, Volume2, Bot, X,
-  FileText, Search, Upload, LockKeyhole, LogOut, RefreshCw,
-  Eye, CheckCircle2, Clock3, XCircle, MapPin, Navigation,
-  AlertCircle, ArrowUpRight
+  ShieldCheck, LayoutDashboard, FileText, PlusCircle, RefreshCw,
+  Search, Upload, AlertCircle, CheckCircle2, Clock3, XCircle,
+  Eye, LockKeyhole, Mail, MessageCircle, Send, Mic, Volume2,
+  X, Bot, Square, MapPin, Navigation, LogIn, LogOut
 } from 'lucide-react';
 
-const CATEGORIES = [
+const STATUS = {
+  menunggu: { label: 'Menunggu', icon: Clock3 },
+  diproses: { label: 'Diproses', icon: RefreshCw },
+  selesai: { label: 'Selesai', icon: CheckCircle2 },
+  ditolak: { label: 'Ditolak', icon: XCircle }
+};
+
+const categories = [
   'Situs judi online',
   'Akun media sosial',
   'Iklan atau konten',
@@ -15,77 +23,126 @@ const CATEGORIES = [
   'Lainnya'
 ];
 
-const STATUS = {
-  menunggu: { label: 'Menunggu', Icon: Clock3 },
-  diproses: { label: 'Diproses', Icon: RefreshCw },
-  selesai: { label: 'Selesai', Icon: CheckCircle2 },
-  ditolak: { label: 'Ditolak', Icon: XCircle }
-};
-
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
-const ALLOWED_TYPES = [
-  'image/jpeg', 'image/png', 'image/webp', 'application/pdf'
+
+const ALLOWED_FILES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'application/pdf'
 ];
 
-function Notice({ children, type = 'info' }) {
-  return <div className={`notice ${type}`}>
-    <AlertCircle size={17} /> <span>{children}</span>
-  </div>;
+function makeId() {
+  return globalThis.crypto?.randomUUID?.() ||
+    `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-function StatusBadge({ status }) {
+function Notice({ type = 'info', children }) {
+  return (
+    <div className={`notice ${type}`}>
+      <AlertCircle size={17} />
+      <span>{children}</span>
+    </div>
+  );
+}
+
+function StatusPill({ status }) {
   const item = STATUS[status] || STATUS.menunggu;
-  const Icon = item.Icon;
-  return <span className={`status ${status}`}>
-    <Icon size={13} /> {item.label}
-  </span>;
+  const Icon = item.icon;
+
+  return (
+    <span className={`status ${status || 'menunggu'}`}>
+      <Icon size={13} />
+      {item.label}
+    </span>
+  );
+}
+
+function dateText(value) {
+  if (!value) return '-';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? '-'
+    : date.toLocaleString('id-ID');
 }
 
 export default function App() {
   const [page, setPage] = useState('home');
+  const [adminMode, setAdminMode] = useState(false);
   const [session, setSession] = useState(null);
   const [profile, setProfile] = useState(null);
-  const [adminMode, setAdminMode] = useState(false);
+
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+
   const [reports, setReports] = useState([]);
-  const [selected, setSelected] = useState(null);
   const [search, setSearch] = useState('');
+  const [selected, setSelected] = useState(null);
+
+  const [statusResult, setStatusResult] = useState(null);
+  const [statusChecked, setStatusChecked] = useState(false);
 
   useEffect(() => {
     if (!supabaseConfigured) return;
 
     let active = true;
 
-    supabase.auth.getSession().then(async ({ data }) => {
-      if (!active) return;
-      if (data.session) await verifyAdmin(data.session);
-    });
+    async function initialize() {
+      const { data, error: authError } =
+        await supabase.auth.getSession();
 
-    const { data: listener } = supabase.auth.onAuthStateChange(
-      (_event, nextSession) => {
-        if (!active) return;
-        if (!nextSession) {
-          setSession(null);
-          setProfile(null);
-          setReports([]);
-          setAdminMode(false);
-          setPage('home');
-        } else {
-          setTimeout(() => verifyAdmin(nextSession), 0);
-        }
+      if (!active) return;
+
+      if (authError) {
+        setError(authError.message);
+        return;
       }
-    );
+
+      if (data.session) {
+        await verifyAdmin(data.session);
+      }
+    }
+
+    initialize();
+
+    const {
+      data: { subscription }
+    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!active) return;
+
+      if (!nextSession) {
+        setSession(null);
+        setProfile(null);
+        setReports([]);
+        return;
+      }
+
+      setSession(nextSession);
+    });
 
     return () => {
       active = false;
-      listener.subscription.unsubscribe();
+      subscription.unsubscribe();
     };
   }, []);
 
+  useEffect(() => {
+    if (session && !profile) {
+      verifyAdmin(session);
+    }
+  }, [session]);
+
+  useEffect(() => {
+    if (session && profile?.role === 'admin') {
+      loadReports();
+    }
+  }, [session, profile]);
+
   async function verifyAdmin(currentSession) {
+    if (!supabaseConfigured || !currentSession) return;
+
     setLoading(true);
     setError('');
 
@@ -99,8 +156,8 @@ export default function App() {
       await supabase.auth.signOut();
       setSession(null);
       setProfile(null);
-      setAdminMode(false);
-      setError('Akses ditolak. Halaman ini hanya untuk admin.');
+      setError('Akun ini tidak memiliki akses administrator.');
+      setAdminMode(true);
       setLoading(false);
       return;
     }
@@ -110,11 +167,16 @@ export default function App() {
     setAdminMode(true);
     setPage('admin');
     setLoading(false);
-    await loadReports();
   }
 
-  async function adminLogin(event) {
+  async function handleAdminLogin(event) {
     event.preventDefault();
+
+    if (!supabaseConfigured) {
+      setError('Supabase belum dikonfigurasi.');
+      return;
+    }
+
     setBusy(true);
     setError('');
     setMessage('');
@@ -127,7 +189,7 @@ export default function App() {
       await supabase.auth.signInWithPassword({ email, password });
 
     if (loginError) {
-      setError('Login gagal. Periksa email dan kata sandi admin.');
+      setError(loginError.message);
       setBusy(false);
       return;
     }
@@ -136,57 +198,81 @@ export default function App() {
     setBusy(false);
   }
 
-  async function adminLogout() {
-    await supabase.auth.signOut();
+  async function logout() {
+    if (supabaseConfigured) {
+      await supabase.auth.signOut();
+    }
+
     setSession(null);
     setProfile(null);
     setReports([]);
+    setSelected(null);
     setAdminMode(false);
     setPage('home');
+    setMessage('Admin berhasil keluar.');
+    setError('');
   }
 
   async function loadReports() {
-    if (!supabaseConfigured) return;
-    setBusy(true);
+    if (!session || profile?.role !== 'admin') return;
 
-    const { data, error: loadError } = await supabase
+    setBusy(true);
+    setError('');
+
+    const { data, error: reportError } = await supabase
       .from('reports')
       .select('*')
       .order('created_at', { ascending: false });
 
-    if (loadError) {
-      setError(`Gagal memuat laporan: ${loadError.message}`);
+    if (reportError) {
+      setError(`Laporan gagal dimuat: ${reportError.message}`);
     } else {
       setReports(data || []);
-      setError('');
     }
 
     setBusy(false);
   }
 
-  async function submitPublicReport(event) {
+  async function submitReport(event) {
     event.preventDefault();
+
+    if (!supabaseConfigured) {
+      setError('Layanan laporan belum terhubung ke Supabase.');
+      return;
+    }
+
+    const form = event.currentTarget;
+    const fd = new FormData(form);
+
     setBusy(true);
     setError('');
     setMessage('');
 
-    const form = event.currentTarget;
-    const fd = new FormData(form);
     let evidencePath = null;
 
     try {
+      const category = String(fd.get('category') || '').trim();
+      const reportUrl = String(fd.get('report_url') || '').trim();
+      const reportedPhone = String(fd.get('phone_number') || '').trim();
+      const reporterPhone = String(fd.get('reporter_phone') || '').trim();
+      const chronology = String(fd.get('chronology') || '').trim();
       const file = fd.get('evidence');
 
+      if (!category || !chronology || !reporterPhone) {
+        throw new Error('Lengkapi kategori, nomor telepon pelapor, dan kronologi.');
+      }
+
       if (file && file.size > 0) {
-        if (!ALLOWED_TYPES.includes(file.type)) {
-          throw new Error('Format bukti harus JPG, PNG, WEBP, atau PDF.');
-        }
         if (file.size > MAX_FILE_SIZE) {
           throw new Error('Ukuran bukti maksimal 10 MB.');
         }
 
-        const extension = file.name.split('.').pop().toLowerCase();
-        evidencePath = `public-inbox/${crypto.randomUUID()}.${extension}`;
+        if (!ALLOWED_FILES.includes(file.type)) {
+          throw new Error('Format bukti harus JPG, PNG, WEBP, atau PDF.');
+        }
+
+        const extension = file.name.split('.').pop()?.toLowerCase() || 'bin';
+        evidencePath = `public-inbox/${makeId()}.${extension}`;
 
         const { error: uploadError } = await supabase.storage
           .from('report-evidence')
@@ -200,37 +286,44 @@ export default function App() {
         }
       }
 
-      const { data, error: rpcError } = await supabase.rpc(
+      const { data, error: submitError } = await supabase.rpc(
         'submit_public_report',
         {
-          p_category: fd.get('category'),
-          p_report_url: String(fd.get('report_url') || '').trim(),
-          p_phone_number: String(fd.get('phone_number') || '').trim(),
-          p_reporter_phone: String(fd.get('reporter_phone') || '').trim(),
-          p_chronology: String(fd.get('chronology') || '').trim(),
+          p_category: category,
+          p_report_url: reportUrl || null,
+          p_phone_number: reportedPhone || null,
+          p_reporter_phone: reporterPhone,
+          p_chronology: chronology,
           p_evidence_path: evidencePath
         }
       );
 
-      if (rpcError) throw rpcError;
+      if (submitError) throw submitError;
 
-      const result = data?.[0];
-      if (!result?.ticket_number) {
-        throw new Error('Nomor tiket tidak berhasil dibuat. Silakan coba lagi.');
+      const result = Array.isArray(data) ? data[0] : data;
+      const ticketNumber = result?.ticket_number;
+
+      if (!ticketNumber) {
+        throw new Error('Laporan terkirim, tetapi nomor tiket tidak diterima. Hubungi pengelola.');
       }
 
       form.reset();
-      setMessage(
-        `Laporan berhasil dikirim. Simpan nomor tiket Anda: ${result.ticket_number}`
-      );
+      setMessage(`Laporan berhasil dikirim. Simpan nomor tiket: ${ticketNumber}`);
+      setStatusResult({
+        ticket_number: ticketNumber,
+        status: 'menunggu'
+      });
+      setStatusChecked(false);
       setPage('status');
+
     } catch (err) {
       if (evidencePath) {
         await supabase.storage
           .from('report-evidence')
           .remove([evidencePath]);
       }
-      setError(err.message || 'Laporan gagal dikirim.');
+
+      setError(err.message || 'Terjadi kesalahan saat mengirim laporan.');
     } finally {
       setBusy(false);
     }
@@ -238,45 +331,66 @@ export default function App() {
 
   async function checkStatus(event) {
     event.preventDefault();
+
+    if (!supabaseConfigured) {
+      setError('Layanan pengecekan belum terhubung ke Supabase.');
+      return;
+    }
+
     setBusy(true);
     setError('');
     setMessage('');
+    setStatusResult(null);
+    setStatusChecked(false);
 
     const fd = new FormData(event.currentTarget);
+    const ticketNumber = String(fd.get('ticket_number') || '').trim();
+    const reporterPhone = String(fd.get('reporter_phone') || '').trim();
 
-    const { data, error: rpcError } = await supabase.rpc(
-      'check_public_report',
-      {
-        p_ticket_number: String(fd.get('ticket_number') || '').trim(),
-        p_reporter_phone: String(fd.get('reporter_phone') || '').trim()
+    try {
+      const { data, error: checkError } = await supabase.rpc(
+        'check_public_report',
+        {
+          p_ticket_number: ticketNumber,
+          p_reporter_phone: reporterPhone
+        }
+      );
+
+      if (checkError) throw checkError;
+
+      const result = Array.isArray(data) ? data[0] : data;
+
+      if (!result || !result.ticket_number) {
+        throw new Error('Laporan tidak ditemukan. Periksa nomor tiket dan nomor telepon pelapor.');
       }
-    );
 
-    if (rpcError) {
-      setError('Pengecekan status gagal. Silakan coba kembali.');
-      setSelected(null);
-    } else if (!data?.length) {
-      setError('Data tidak ditemukan. Periksa nomor tiket dan nomor HP pelapor.');
-      setSelected(null);
-    } else {
-      setSelected(data[0]);
+      setStatusResult(result);
+      setStatusChecked(true);
+
+    } catch (err) {
+      setError(err.message || 'Status laporan tidak dapat diperiksa.');
+    } finally {
+      setBusy(false);
     }
-
-    setBusy(false);
   }
 
   async function updateStatus(report, status) {
+    if (profile?.role !== 'admin') return;
+
+    let reason = '';
+
+    if (status === 'ditolak') {
+      reason = window.prompt('Masukkan alasan penolakan laporan:') || '';
+
+      if (!reason.trim()) {
+        setError('Alasan penolakan wajib diisi.');
+        return;
+      }
+    }
+
     setBusy(true);
     setError('');
-
-    const reason = status === 'ditolak'
-      ? window.prompt('Masukkan alasan penolakan laporan:')
-      : null;
-
-    if (status === 'ditolak' && !reason?.trim()) {
-      setBusy(false);
-      return;
-    }
+    setMessage('');
 
     const { error: updateError } = await supabase
       .from('reports')
@@ -297,313 +411,1189 @@ export default function App() {
     setBusy(false);
   }
 
-  async function openEvidence(path) {
+  async function viewEvidence(path) {
+    if (!path || profile?.role !== 'admin') return;
+
     const { data, error: evidenceError } = await supabase.storage
       .from('report-evidence')
       .createSignedUrl(path, 300);
 
     if (evidenceError) {
-      setError('Bukti tidak dapat dibuka.');
-      return;
+      setError(`Bukti tidak dapat dibuka: ${evidenceError.message}`);
+    } else if (data?.signedUrl) {
+      window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
     }
-    window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
   }
 
+  const filteredReports = useMemo(() => {
+    const keyword = search.toLowerCase();
+
+    return reports.filter(report =>
+      [
+        report.ticket_number,
+        report.category,
+        report.report_url,
+        report.phone_number,
+        report.status,
+        report.chronology
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+        .includes(keyword)
+    );
+  }, [reports, search]);
+
   if (!supabaseConfigured) {
-    return <main className="center-screen">
-      <section className="setup-card">
-        <ShieldCheck size={38} />
-        <h1>Konfigurasi Supabase belum tersedia</h1>
-        <p>Tambahkan VITE_SUPABASE_URL dan VITE_SUPABASE_ANON_KEY di Environment Variables Vercel.</p>
-      </section>
-    </main>;
+    return (
+      <>
+        <PublicHome
+          setPage={setPage}
+          setAdminMode={setAdminMode}
+        />
+        <Notice type="error">
+          Supabase belum dikonfigurasi. Fitur pengiriman dan pengecekan laporan belum dapat digunakan.
+        </Notice>
+      </>
+    );
   }
 
   if (loading) {
-    return <main className="center-screen">
-      <div className="spinner" />
-      <p>Memuat BERANTAS JUDOL...</p>
-    </main>;
+    return (
+      <div className="center-screen">
+        <div className="spinner" />
+        <p>Memuat BERANTAS JUDOL...</p>
+      </div>
+    );
   }
 
-  if (adminMode && profile) {
-    const filteredReports = reports.filter(r =>
-      [r.ticket_number, r.category, r.report_url, r.status, r.chronology]
-        .filter(Boolean).join(' ').toLowerCase()
-        .includes(search.toLowerCase())
+  if (adminMode && !session) {
+    return (
+      <AdminLogin
+        onSubmit={handleAdminLogin}
+        onBack={() => {
+          setAdminMode(false);
+          setError('');
+          setMessage('');
+        }}
+        busy={busy}
+        error={error}
+        message={message}
+      />
     );
+  }
 
-    return <div className="admin-layout">
-      <header className="admin-topbar">
-        <div className="brand">
-          <ShieldCheck size={28} />
-          <strong>BERANTAS JUDOL <small>ADMIN</small></strong>
-        </div>
-        <div className="admin-account">
-          <span>{profile.email}</span>
-          <button className="btn secondary" onClick={adminLogout}>
-            <LogOut size={16} /> Keluar
+  if (session && profile?.role === 'admin') {
+    return (
+      <AdminDashboard
+        reports={filteredReports}
+        total={reports.length}
+        search={search}
+        setSearch={setSearch}
+        busy={busy}
+        error={error}
+        message={message}
+        selected={selected}
+        setSelected={setSelected}
+        onRefresh={loadReports}
+        onLogout={logout}
+        onStatus={updateStatus}
+        onEvidence={viewEvidence}
+      />
+    );
+  }
+
+  return (
+    <PublicHome
+      page={page}
+      setPage={next => {
+        setPage(next);
+        setError('');
+        setMessage('');
+      }}
+      setAdminMode={setAdminMode}
+      onSubmitReport={submitReport}
+      onCheckStatus={checkStatus}
+      busy={busy}
+      error={error}
+      message={message}
+      statusResult={statusResult}
+      statusChecked={statusChecked}
+    />
+  );
+}
+
+/* =========================================
+   PUBLIC HOME
+   ========================================= */
+
+function PublicHome({
+  page = 'home',
+  setPage = () => {},
+  setAdminMode = () => {},
+  onSubmitReport,
+  onCheckStatus,
+  busy,
+  error,
+  message,
+  statusResult,
+  statusChecked
+}) {
+  return (
+    <div className="public-app">
+      <header className="public-header">
+        <a
+          href="#beranda"
+          className="public-brand"
+          onClick={e => {
+            e.preventDefault();
+            setPage('home');
+          }}
+        >
+          <div className="brand-mark">
+            <ShieldCheck size={24} />
+          </div>
+          <div>
+            <b>BERANTAS</b>
+            <span>JUDOL</span>
+          </div>
+        </a>
+
+        <nav className="public-nav">
+          <button
+            className={page === 'home' ? 'active' : ''}
+            onClick={() => setPage('home')}
+          >
+            Beranda
           </button>
-        </div>
+          <button
+            className={page === 'report' ? 'active' : ''}
+            onClick={() => setPage('report')}
+          >
+            Buat Laporan
+          </button>
+          <button
+            className={page === 'status' ? 'active' : ''}
+            onClick={() => setPage('status')}
+          >
+            Cek Status
+          </button>
+          <button
+            className={page === 'help' ? 'active' : ''}
+            onClick={() => setPage('help')}
+          >
+            Cari Bantuan
+          </button>
+        </nav>
+
+        <button
+          className="btn secondary"
+          onClick={() => setAdminMode(true)}
+        >
+          <LockKeyhole size={16} />
+          Login Admin
+        </button>
       </header>
 
-      <main className="admin-main">
-        <div className="admin-heading">
+      <main className="public-main">
+        {error && <Notice type="error">{error}</Notice>}
+
+        {message && (
+          <div className="notice success">
+            <CheckCircle2 size={17} />
+            <span>{message}</span>
+          </div>
+        )}
+
+        {page === 'home' && (
+          <section className="public-hero" id="beranda">
+            <div className="hero-content">
+              <span className="eyebrow">BERSAMA LAWAN JUDI ONLINE</span>
+              <h1>
+                STOP JUDI ONLINE,
+                <br />
+                <em>SELAMATKAN MASA DEPAN!</em>
+              </h1>
+              <p>
+                Kenali bahaya judi online, dapatkan informasi, dan laporkan
+                aktivitas yang merugikan. Mari bersama membangun ruang digital
+                yang lebih aman.
+              </p>
+
+              <div className="hero-actions">
+                <button
+                  className="btn primary"
+                  onClick={() => setPage('report')}
+                >
+                  <PlusCircle size={17} />
+                  Buat Laporan
+                </button>
+                <button
+                  className="btn secondary"
+                  onClick={() => setPage('status')}
+                >
+                  <Search size={17} />
+                  Cek Status Laporan
+                </button>
+              </div>
+
+              <div className="hero-note">
+                <ShieldCheck size={17} />
+                Pelaporan dapat dilakukan tanpa membuat akun.
+              </div>
+            </div>
+
+            <div className="hero-art">
+              <div className="hero-shield">
+                <ShieldCheck size={100} />
+              </div>
+              <div className="hero-art-label">
+                <b>BERANTAS JUDOL</b>
+                <span>STOP • REPORT • RECOVER</span>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {page === 'home' && (
+          <>
+            <section className="public-features">
+              <article className="panel">
+                <div className="feature-icon"><MessageCircle /></div>
+                <h3>Konsultasi Informasi</h3>
+                <p className="muted">
+                  Gunakan chatbot untuk bertanya mengenai judi online,
+                  dampak, dan langkah mencari bantuan.
+                </p>
+              </article>
+
+              <article className="panel">
+                <div className="feature-icon"><FileText /></div>
+                <h3>Laporkan Aktivitas</h3>
+                <p className="muted">
+                  Sampaikan informasi mengenai situs, akun, iklan, atau
+                  aktivitas yang diduga berkaitan dengan judi online.
+                </p>
+              </article>
+
+              <article className="panel">
+                <div className="feature-icon"><Search /></div>
+                <h3>Pantau Laporan</h3>
+                <p className="muted">
+                  Periksa perkembangan laporan dengan nomor tiket dan
+                  nomor telepon pelapor.
+                </p>
+              </article>
+            </section>
+
+            <section className="public-chat-section">
+              <div>
+                <span className="eyebrow">ASISTEN DIGITAL</span>
+                <h2>Butuh informasi atau bantuan?</h2>
+                <p className="muted">
+                  Chatbot BERANTAS JUDOL siap membantu menjawab pertanyaan
+                  seputar judi online.
+                </p>
+              </div>
+              <ChatWidget standalone />
+            </section>
+          </>
+        )}
+
+        {page === 'report' && (
+          <NewReport
+            onSubmit={onSubmitReport}
+            loading={busy}
+          />
+        )}
+
+        {page === 'status' && (
+          <StatusLookup
+            onSubmit={onCheckStatus}
+            loading={busy}
+            result={statusResult}
+            checked={statusChecked}
+          />
+        )}
+
+        {page === 'help' && <HelpPage />}
+      </main>
+
+      <footer className="public-footer">
+        <div className="brand">
+          <div className="brand-mark">
+            <ShieldCheck size={21} />
+          </div>
+          <div><b>BERANTAS</b><span>JUDOL</span></div>
+        </div>
+        <p>
+          Platform edukasi dan pelaporan independen. Gunakan layanan ini
+          secara bertanggung jawab.
+        </p>
+        <span>© {new Date().getFullYear()} BERANTAS JUDOL</span>
+      </footer>
+
+      {page !== 'home' && (
+        <ChatWidget />
+      )}
+    </div>
+  );
+}
+
+/* =========================================
+   ADMIN LOGIN
+   ========================================= */
+
+function AdminLogin({ onSubmit, onBack, busy, error, message }) {
+  return (
+    <div className="auth-page">
+      <div className="auth-visual">
+        <div className="visual-grid" />
+        <div className="hero-shield">
+          <ShieldCheck size={100} />
+        </div>
+        <p className="eyebrow">PANEL PENGELOLA</p>
+        <h1>
+          BERANTAS JUDOL
+          <br />
+          <em>ADMINISTRATOR</em>
+        </h1>
+        <p className="visual-copy">
+          Halaman khusus pengelola untuk memantau dan menindaklanjuti
+          laporan masyarakat.
+        </p>
+        <div className="visual-foot">AKSES TERBATAS • ADMIN ONLY</div>
+      </div>
+
+      <div className="auth-side">
+        <div className="auth-card">
+          <div className="brand">
+            <div className="brand-mark">
+              <ShieldCheck size={24} />
+            </div>
+            <div><b>BERANTAS</b><span>JUDOL</span></div>
+          </div>
+
+          <p className="eyebrow">AKSES ADMINISTRATOR</p>
+          <h2>Login Admin</h2>
+          <p className="muted">
+            Masukkan akun administrator yang telah dibuat oleh pengelola.
+          </p>
+
+          {error && <Notice type="error">{error}</Notice>}
+          {message && <Notice type="success">{message}</Notice>}
+
+          <form onSubmit={onSubmit}>
+            <label>Email Admin</label>
+            <div className="field">
+              <Mail size={17} />
+              <input
+                name="email"
+                type="email"
+                placeholder="admin@email.com"
+                required
+                autoComplete="username"
+              />
+            </div>
+
+            <label>Kata sandi</label>
+            <div className="field">
+              <LockKeyhole size={17} />
+              <input
+                name="password"
+                type="password"
+                placeholder="Masukkan kata sandi"
+                required
+                autoComplete="current-password"
+              />
+            </div>
+
+            <button
+              className="btn primary full"
+              type="submit"
+              disabled={busy}
+            >
+              {busy ? 'Memeriksa...' : 'Masuk sebagai Admin'}
+            </button>
+          </form>
+
+          <button
+            className="btn secondary full"
+            style={{ marginTop: 12 }}
+            type="button"
+            onClick={onBack}
+          >
+            Kembali ke Halaman Utama
+          </button>
+
+          <p className="auth-note">
+            Pendaftaran akun publik tidak tersedia. Akses ini hanya
+            diperuntukkan bagi administrator.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* =========================================
+   ADMIN DASHBOARD
+   ========================================= */
+
+function AdminDashboard({
+  reports,
+  total,
+  search,
+  setSearch,
+  busy,
+  error,
+  message,
+  selected,
+  setSelected,
+  onRefresh,
+  onLogout,
+  onStatus,
+  onEvidence
+}) {
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-mark">
+            <ShieldCheck size={24} />
+          </div>
+          <div><b>BERANTAS</b><span>JUDOL</span></div>
+        </div>
+
+        <div className="side-label">PANEL ADMIN</div>
+
+        <div className="nav-item active">
+          <LayoutDashboard size={18} />
+          Dashboard
+        </div>
+
+        <div className="nav-item">
+          <FileText size={18} />
+          Data Laporan
+        </div>
+
+        <div className="sidebar-bottom">
+          <div className="user-mini">
+            <div className="avatar">A</div>
+            <div className="user-copy">
+              <b>Administrator</b>
+              <span>Pengelola sistem</span>
+            </div>
+          </div>
+
+          <button className="nav-item logout" onClick={onLogout}>
+            <LogOut size={18} />
+            Keluar
+          </button>
+        </div>
+      </aside>
+
+      <main className="main-content">
+        <header className="topbar">
           <div>
             <span className="eyebrow">PANEL PENGELOLA</span>
-            <h1>Data Laporan</h1>
-            <p className="muted">Kelola laporan yang dikirim masyarakat.</p>
+            <h1>Dashboard Admin</h1>
           </div>
-          <button className="btn secondary" onClick={loadReports} disabled={busy}>
-            <RefreshCw size={16} /> Muat ulang
+          <span className="role-tag">ADMINISTRATOR</span>
+        </header>
+
+        <div className="content">
+          {error && <Notice type="error">{error}</Notice>}
+          {message && <Notice type="success">{message}</Notice>}
+
+          <section className="stats-grid">
+            <Stat
+              title="Total Laporan"
+              value={total}
+              icon={<FileText />}
+            />
+            <Stat
+              title="Menunggu"
+              value={reports.filter(r => r.status === 'menunggu').length}
+              icon={<Clock3 />}
+            />
+            <Stat
+              title="Diproses"
+              value={reports.filter(r => r.status === 'diproses').length}
+              icon={<RefreshCw />}
+            />
+            <Stat
+              title="Selesai"
+              value={reports.filter(r => r.status === 'selesai').length}
+              icon={<CheckCircle2 />}
+            />
+          </section>
+
+          <section className="panel">
+            <div className="panel-head">
+              <div>
+                <h2>Seluruh Laporan</h2>
+                <p className="muted">
+                  Periksa laporan masuk dan tindak lanjuti statusnya.
+                </p>
+              </div>
+
+              <div className="panel-actions">
+                <div className="searchbox">
+                  <Search size={16} />
+                  <input
+                    value={search}
+                    onChange={e => setSearch(e.target.value)}
+                    placeholder="Cari nomor tiket..."
+                  />
+                </div>
+
+                <button
+                  className="btn icon-btn"
+                  onClick={onRefresh}
+                  disabled={busy}
+                  title="Muat ulang"
+                >
+                  <RefreshCw size={17} />
+                </button>
+              </div>
+            </div>
+
+            {busy && <p className="muted small">Memuat data laporan...</p>}
+
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Nomor Tiket</th>
+                    <th>Tanggal</th>
+                    <th>Kategori</th>
+                    <th>Nomor Terkait</th>
+                    <th>Status</th>
+                    <th>Aksi</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {reports.map(report => (
+                    <tr key={report.id}>
+                      <td>
+                        <b className="ticket">
+                          {report.ticket_number}
+                        </b>
+                      </td>
+                      <td>{dateText(report.created_at)}</td>
+                      <td>{report.category}</td>
+                      <td>{report.phone_number || '-'}</td>
+                      <td><StatusPill status={report.status} /></td>
+                      <td>
+                        <button
+                          className="text-btn"
+                          onClick={() => setSelected(report)}
+                        >
+                          <Eye size={15} />
+                          Detail
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+
+                  {!reports.length && (
+                    <tr>
+                      <td colSpan="6" className="empty">
+                        Belum ada laporan masuk.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <footer>
+          BERANTAS JUDOL <span>•</span> Panel Administrator
+        </footer>
+      </main>
+
+      {selected && (
+        <ReportDetail
+          report={selected}
+          onClose={() => setSelected(null)}
+          onStatus={onStatus}
+          onEvidence={onEvidence}
+          busy={busy}
+        />
+      )}
+    </div>
+  );
+}
+
+/* =========================================
+   PUBLIC REPORT FORM
+   ========================================= */
+
+function NewReport({ onSubmit, loading }) {
+  const [preview, setPreview] = useState(null);
+  const [fileSize, setFileSize] = useState('');
+
+  function handleFileChange(event) {
+    const file = event.target.files?.[0];
+
+    if (!file) {
+      setPreview(null);
+      setFileSize('');
+      return;
+    }
+
+    if (!ALLOWED_FILES.includes(file.type)) {
+      alert('Format bukti harus JPG, PNG, WEBP, atau PDF.');
+      event.target.value = '';
+      return;
+    }
+
+    if (file.size > MAX_FILE_SIZE) {
+      alert('Ukuran file maksimal 10 MB.');
+      event.target.value = '';
+      return;
+    }
+
+    setFileSize(`${(file.size / 1024 / 1024).toFixed(2)} MB`);
+
+    if (file.type.startsWith('image/')) {
+      setPreview(URL.createObjectURL(file));
+    } else {
+      setPreview('pdf');
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      if (preview && preview !== 'pdf') {
+        URL.revokeObjectURL(preview);
+      }
+    };
+  }, [preview]);
+
+  return (
+    <section className="form-panel">
+      <div className="panel-head">
+        <div>
+          <span className="eyebrow">PELAPORAN PUBLIK</span>
+          <h2>Buat Laporan</h2>
+          <p className="muted">
+            Isi informasi berikut dengan benar. Kamu tidak perlu membuat akun.
+          </p>
+        </div>
+        <FileText size={25} />
+      </div>
+
+      <form className="report-form" onSubmit={onSubmit}>
+        <div className="form-grid">
+          <label>
+            Kategori laporan
+            <select name="category" required defaultValue="">
+              <option value="" disabled>Pilih kategori</option>
+              {categories.map(category => (
+                <option key={category} value={category}>
+                  {category}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label>
+            Tautan situs atau akun terkait
+            <input
+              name="report_url"
+              type="text"
+              placeholder="https:// atau nama akun"
+            />
+          </label>
+
+          <label>
+            Nomor telepon terkait
+            <input
+              name="phone_number"
+              type="tel"
+              placeholder="Nomor pihak yang dilaporkan (jika ada)"
+            />
+          </label>
+
+          <label>
+            Nomor telepon pelapor
+            <input
+              name="reporter_phone"
+              type="tel"
+              placeholder="Nomor telepon aktif milikmu"
+              required
+            />
+            <small className="muted">
+              Nomor ini digunakan untuk memeriksa status laporan.
+            </small>
+          </label>
+
+          <label className="full-width">
+            Kronologi laporan
+            <textarea
+              name="chronology"
+              rows="6"
+              placeholder="Jelaskan kejadian, waktu, dan informasi pendukung secara lengkap..."
+              required
+            />
+          </label>
+
+          <label className="full-width">
+            Bukti pendukung
+            <div className="upload">
+              <Upload size={22} />
+              <span>Pilih file bukti</span>
+              <small>JPG, PNG, WEBP, atau PDF. Maksimal 10 MB.</small>
+              <input
+                name="evidence"
+                type="file"
+                accept=".jpg,.jpeg,.png,.webp,.pdf"
+                onChange={handleFileChange}
+              />
+            </div>
+
+            {fileSize && (
+              <p className="small muted">Ukuran file: {fileSize}</p>
+            )}
+
+            {preview && (
+              <div className="evidence-preview">
+                {preview === 'pdf' ? (
+                  <div className="notice">
+                    <FileText size={20} />
+                    Bukti PDF berhasil dipilih.
+                  </div>
+                ) : (
+                  <img
+                    src={preview}
+                    alt="Pratinjau bukti laporan"
+                    style={{
+                      maxWidth: '220px',
+                      maxHeight: '180px',
+                      objectFit: 'contain',
+                      borderRadius: '8px'
+                    }}
+                  />
+                )}
+              </div>
+            )}
+          </label>
+        </div>
+
+        <div className="notice" style={{ marginTop: 20 }}>
+          <ShieldCheck size={18} />
+          <span>
+            Simpan nomor tiket yang akan diberikan setelah laporan berhasil
+            dikirim. Jangan membagikan nomor telepon pelapor kepada pihak lain.
+          </span>
+        </div>
+
+        <div className="form-actions">
+          <button className="btn primary" type="submit" disabled={loading}>
+            {loading ? 'Mengirim laporan...' : 'Kirim Laporan'}
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+/* =========================================
+   PUBLIC STATUS CHECK
+   ========================================= */
+
+function StatusLookup({ onSubmit, loading, result, checked }) {
+  return (
+    <section className="form-panel status-lookup">
+      <div className="panel-head">
+        <div>
+          <span className="eyebrow">PELACAKAN LAPORAN</span>
+          <h2>Cek Status Laporan</h2>
+          <p className="muted">
+            Masukkan nomor tiket dan nomor telepon yang digunakan saat
+            mengirim laporan.
+          </p>
+        </div>
+        <Search size={25} />
+      </div>
+
+      <form className="report-form" onSubmit={onSubmit}>
+        <div className="form-grid">
+          <label className="full-width">
+            Nomor tiket laporan
+            <input
+              name="ticket_number"
+              placeholder="Contoh: BJ-2026-XXXXXXXX"
+              required
+            />
+          </label>
+
+          <label className="full-width">
+            Nomor telepon pelapor
+            <input
+              name="reporter_phone"
+              type="tel"
+              placeholder="Masukkan nomor telepon yang digunakan saat melapor"
+              required
+            />
+          </label>
+        </div>
+
+        <div className="form-actions">
+          <button className="btn primary" disabled={loading}>
+            {loading ? 'Memeriksa...' : 'Periksa Status'}
+          </button>
+        </div>
+      </form>
+
+      {checked && result && (
+        <div className="status-result">
+          <div className="result-head">
+            <div>
+              <span className="eyebrow">HASIL PELACAKAN</span>
+              <h3>{result.ticket_number}</h3>
+            </div>
+            <StatusPill status={result.status} />
+          </div>
+
+          <div className="detail-grid">
+            <div>
+              <span className="muted small">Kategori</span>
+              <strong>{result.category || '-'}</strong>
+            </div>
+            <div>
+              <span className="muted small">Tanggal laporan</span>
+              <strong>{dateText(result.created_at)}</strong>
+            </div>
+            <div className="full-width">
+              <span className="muted small">Status saat ini</span>
+              <strong>{STATUS[result.status]?.label || 'Menunggu'}</strong>
+            </div>
+            {result.rejection_reason && (
+              <div className="full-width">
+                <span className="muted small">Alasan penolakan</span>
+                <p>{result.rejection_reason}</p>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/* =========================================
+   STATISTICS
+   ========================================= */
+
+function Stat({ title, value, icon: Icon }) {
+  return (
+    <div className="stat-card">
+      <div className="stat-info">
+        <span className="muted">{title}</span>
+        <strong>{value}</strong>
+      </div>
+      {Icon && <Icon size={25} />}
+    </div>
+  );
+}
+
+/* =========================================
+   REPORT DETAIL
+   ========================================= */
+
+function ReportDetail({
+  report,
+  onClose,
+  onStatus,
+  onEvidence,
+  busy
+}) {
+  if (!report) return null;
+
+  return (
+    <div className="detail-modal">
+      <div className="modal-content">
+        <div className="modal-head">
+          <div>
+            <h2>Detail Laporan</h2>
+            <p className="muted">
+              Nomor tiket: {report.ticket_number}
+            </p>
+          </div>
+
+          <button
+            className="btn secondary"
+            type="button"
+            onClick={onClose}
+          >
+            <X size={18} />
           </button>
         </div>
 
-        {error && <Notice type="error">{error}</Notice>}
-        {message && <Notice type="success">{message}</Notice>}
+        <div className="detail-grid">
+          <div>
+            <span className="muted small">Kategori</span>
+            <strong>{report.category || '-'}</strong>
+          </div>
 
-        <section className="stats-grid">
-          <Stat title="Total Laporan" value={reports.length} />
-          <Stat title="Menunggu" value={reports.filter(r => r.status === 'menunggu').length} />
-          <Stat title="Diproses" value={reports.filter(r => r.status === 'diproses').length} />
-          <Stat title="Selesai" value={reports.filter(r => r.status === 'selesai').length} />
-        </section>
+          <div>
+            <span className="muted small">Status</span>
+            <strong><StatusPill status={report.status} /></strong>
+          </div>
 
-        <section className="panel">
-          <div className="panel-head">
-            <h2>Semua Laporan</h2>
-            <div className="searchbox">
-              <Search size={16} />
-              <input
-                value={search}
-                onChange={e => setSearch(e.target.value)}
-                placeholder="Cari nomor tiket atau kategori"
-              />
+          <div>
+            <span className="muted small">Tanggal laporan</span>
+            <strong>{dateText(report.created_at)}</strong>
+          </div>
+
+          <div>
+            <span className="muted small">Nomor telepon terkait</span>
+            <strong>{report.phone_number || '-'}</strong>
+          </div>
+
+          <div className="full-width">
+            <span className="muted small">Tautan terkait</span>
+            <p>{report.report_url || '-'}</p>
+          </div>
+
+          <div className="full-width">
+            <span className="muted small">Kronologi</span>
+            <p className="report-chronology">
+              {report.chronology || '-'}
+            </p>
+          </div>
+
+          {report.rejection_reason && (
+            <div className="full-width">
+              <span className="muted small">Alasan penolakan</span>
+              <p>{report.rejection_reason}</p>
             </div>
-          </div>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Nomor Tiket</th><th>Tanggal</th><th>Kategori</th>
-                  <th>Nomor HP Pelapor</th><th>Status</th><th>Detail</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredReports.map(r => <tr key={r.id}>
-                  <td className="ticket">{r.ticket_number}</td>
-                  <td>{new Date(r.created_at).toLocaleDateString('id-ID')}</td>
-                  <td>{r.category}</td>
-                  <td>{r.reporter_phone || '-'}</td>
-                  <td><StatusBadge status={r.status} /></td>
-                  <td><button className="text-btn" onClick={() => setSelected(r)}>
-                    <Eye size={15} /> Buka
-                  </button></td>
-                </tr>)}
-                {!filteredReports.length && <tr>
-                  <td colSpan="6" className="empty">Belum ada laporan.</td>
-                </tr>}
-              </tbody>
-            </table>
-          </div>
-        </section>
+          )}
 
-        {selected && <AdminReportDetail
-          report={selected}
-          onClose={() => setSelected(null)}
-          onStatus={updateStatus}
-          onEvidence={openEvidence}
-          busy={busy}
-        />}
-      </main>
-    </div>;
+          {report.evidence_url && (
+            <div className="full-width">
+              <span className="muted small">Bukti pendukung</span>
+              <button
+                className="btn secondary evidence-btn"
+                type="button"
+                onClick={() => onEvidence(report.evidence_url)}
+              >
+                <Eye size={17} />
+                Lihat Bukti
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="admin-actions">
+          <h3>Kelola Status Laporan</h3>
+          <p className="muted small">
+            Pilih status terbaru untuk laporan ini.
+          </p>
+
+          <div className="status-actions">
+            {['menunggu', 'diproses', 'selesai', 'ditolak'].map(status => (
+              <button
+                key={status}
+                type="button"
+                className={`btn ${
+                  report.status === status ? 'primary' : 'secondary'
+                }`}
+                disabled={busy || report.status === status}
+                onClick={() => onStatus(report, status)}
+              >
+                {STATUS[status].label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="form-actions">
+          <button
+            className="btn secondary"
+            type="button"
+            onClick={onClose}
+          >
+            Tutup
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* =========================================
+   HELP PAGE
+   ========================================= */
+
+function HelpPage() {
+  const [location, setLocation] = useState('');
+
+  const services = [
+    {
+      name: 'Rumah Sakit Jiwa',
+      description: 'Cari rumah sakit khusus layanan kesehatan jiwa.',
+      query: 'Rumah Sakit Jiwa'
+    },
+    {
+      name: 'Psikolog',
+      description: 'Cari psikolog untuk konsultasi dan pendampingan.',
+      query: 'Psikolog'
+    },
+    {
+      name: 'Psikiater',
+      description: 'Cari dokter spesialis kejiwaan.',
+      query: 'Dokter Psikiater'
+    },
+    {
+      name: 'Klinik Kesehatan Jiwa',
+      description: 'Cari klinik yang menyediakan layanan kesehatan jiwa.',
+      query: 'Klinik Kesehatan Jiwa'
+    },
+    {
+      name: 'Puskesmas',
+      description: 'Cari puskesmas dengan layanan kesehatan jiwa.',
+      query: 'Puskesmas Layanan Kesehatan Jiwa'
+    },
+    {
+      name: 'Pusat Rehabilitasi',
+      description: 'Cari layanan rehabilitasi dan pendampingan.',
+      query: 'Pusat Rehabilitasi Kesehatan Mental'
+    },
+    {
+      name: 'Konseling Kesehatan Mental',
+      description: 'Cari layanan konseling dan pendampingan psikologis.',
+      query: 'Konseling Kesehatan Mental'
+    },
+    {
+      name: 'Rehabilitasi Kecanduan Judi Online',
+      description: 'Cari layanan pendampingan terkait kecanduan judi online.',
+      query: 'Rehabilitasi Kecanduan Judi Online'
+    }
+  ];
+
+  function mapsUrl(query, directions = false) {
+    const searchText = [query, location.trim()].filter(Boolean).join(' ');
+    const encoded = encodeURIComponent(searchText);
+
+    return directions
+      ? `https://www.google.com/maps/dir/?api=1&destination=${encoded}`
+      : `https://www.google.com/maps/search/?api=1&query=${encoded}`;
   }
 
-  return <div className="public-site">
-    <header className="public-header">
-      <a className="public-brand" href="#" onClick={e => {e.preventDefault(); setPage('home');}}>
-        <span className="brand-mark"><ShieldCheck size={24} /></span>
-        <span><b>BERANTAS</b><strong>JUDOL</strong></span>
-      </a>
-      <nav className="public-nav">
-        <button className={page === 'home' ? 'active' : ''} onClick={() => setPage('home')}>Beranda</button>
-        <button className={page === 'report' ? 'active' : ''} onClick={() => setPage('report')}>Buat Laporan</button>
-        <button className={page === 'status' ? 'active' : ''} onClick={() => setPage('status')}>Cek Status</button>
-        <button className={page === 'help' ? 'active' : ''} onClick={() => setPage('help')}>Cari Bantuan</button>
-      </nav>
-      <button className="btn admin-login-link" onClick={() => {setPage('admin-login'); setError('');}}>
-        <LockKeyhole size={15} /> Login Admin
-      </button>
-    </header>
+  return (
+    <section style={{ maxWidth: 1100, margin: '0 auto' }}>
+      <div className="panel" style={{ padding: 25, marginBottom: 22 }}>
+        <span className="eyebrow">RUANG BANTUAN</span>
+        <h2 style={{ marginTop: 10 }}>
+          Kamu Tidak Harus Menghadapi Ini Sendirian
+        </h2>
+        <p className="muted">
+          Temukan layanan kesehatan jiwa dan pendampingan profesional
+          untuk membantu pemulihan dari dampak judi online.
+        </p>
 
-    <main className="public-main">
-      {error && <Notice type="error">{error}</Notice>}
-      {message && <Notice type="success">{message}</Notice>}
+        <label
+          htmlFor="help-location"
+          style={{ display: 'block', marginTop: 20, marginBottom: 8 }}
+        >
+          Masukkan kota atau daerah pencarian
+        </label>
 
-      {page === 'home' && <>
-        <section className="public-hero">
-          <span className="eyebrow">BERSAMA LAWAN JUDI ONLINE</span>
-          <h1>STOP JUDI ONLINE,<br /><em>SELAMATKAN MASA DEPAN!</em></h1>
-          <p>Ruang edukasi, konsultasi awal, dan pelaporan aktivitas judi online. Gunakan layanan tanpa harus membuat akun.</p>
-          <div className="hero-actions">
-            <button className="btn primary" onClick={() => setPage('report')}><FileText size={17}/> Buat Laporan</button>
-            <button className="btn secondary" onClick={() => setPage('status')}><Search size={17}/> Cek Status Laporan</button>
-          </div>
-        </section>
-        <section className="public-chat-section">
-          <div>
-            <span className="eyebrow">ASISTEN DIGITAL</span>
-            <h2>Konsultasi dengan Chatbot AI</h2>
-            <p className="muted">Tanyakan informasi tentang bahaya judi online, tanda kecanduan, cara menghindari, dan langkah pemulihan.</p>
-          </div>
-          <ChatWidget standalone />
-        </section>
-        <section className="public-feature-grid">
-          <Feature title="Buat Laporan" text="Kirim informasi dan bukti aktivitas judi online tanpa login." onClick={() => setPage('report')} />
-          <Feature title="Cek Status" text="Pantau perkembangan laporan menggunakan nomor tiket dan nomor HP pelapor." onClick={() => setPage('status')} />
-          <Feature title="Cari Bantuan" text="Temukan layanan pendampingan kesehatan mental di sekitar Anda." onClick={() => setPage('help')} />
-        </section>
-      </>}
-
-      {page === 'report' && <section className="public-form panel">
-        <span className="eyebrow">FORMULIR PELAPORAN</span>
-        <h1>Buat Laporan</h1>
-        <p className="muted">Isi informasi berikut. Anda tidak perlu membuat akun.</p>
-        <form onSubmit={submitPublicReport}>
-          <div className="form-grid">
-            <label>Kategori laporan
-              <select name="category" required defaultValue="">
-                <option value="" disabled>Pilih kategori</option>
-                {CATEGORIES.map(c => <option key={c}>{c}</option>)}
-              </select>
-            </label>
-            <label>Tautan situs atau akun terkait
-              <input name="report_url" placeholder="https:// atau nama akun" />
-            </label>
-            <label>Nomor telepon yang dilaporkan (jika ada)
-              <input name="phone_number" type="tel" placeholder="Nomor terkait aktivitas" />
-            </label>
-            <label>Nomor HP Anda sebagai pelapor
-              <input name="reporter_phone" type="tel" required minLength="8" maxLength="25" placeholder="Digunakan untuk mengecek status" />
-            </label>
-            <label className="wide">Kronologi laporan
-              <textarea name="chronology" required minLength="20" maxLength="10000" rows="6" placeholder="Jelaskan kejadian, waktu, dan informasi pendukung..." />
-            </label>
-            <label className="wide">Bukti pendukung (opsional)
-              <input name="evidence" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf" />
-              <small className="muted">JPG, PNG, WEBP, PDF. Maksimal 10 MB.</small>
-            </label>
-          </div>
-          <div className="form-actions">
-            <button className="btn primary" disabled={busy}>{busy ? 'Mengirim...' : 'Kirim Laporan'}</button>
-            <button type="button" className="btn secondary" onClick={() => setPage('home')}>Kembali</button>
-          </div>
-        </form>
-      </section>}
-
-      {page === 'status' && <section className="public-form panel">
-        <span className="eyebrow">PEMANTAUAN LAPORAN</span>
-        <h1>Cek Status Laporan</h1>
-        <p className="muted">Masukkan nomor tiket dan nomor HP yang digunakan saat mengirim laporan.</p>
-        <form onSubmit={checkStatus}>
-          <label>Nomor tiket
-            <input name="ticket_number" required placeholder="Contoh: BJ-2026-XXXXXXXX" />
-          </label>
-          <label>Nomor HP pelapor
-            <input name="reporter_phone" type="tel" required placeholder="Nomor HP saat membuat laporan" />
-          </label>
-          <button className="btn primary" disabled={busy}>{busy ? 'Memeriksa...' : 'Periksa Status'}</button>
-        </form>
-        {selected && <div className="status-result">
-          <h3>Informasi Laporan</h3>
-          <p><span>Nomor tiket</span><b>{selected.ticket_number}</b></p>
-          <p><span>Kategori</span><b>{selected.category}</b></p>
-          <p><span>Tanggal laporan</span><b>{new Date(selected.created_at).toLocaleString('id-ID')}</b></p>
-          <p><span>Status</span><StatusBadge status={selected.status} /></p>
-          {selected.rejection_reason && <p><span>Alasan penolakan</span><b>{selected.rejection_reason}</b></p>}
-        </div>}
-      </section>}
-
-      {page === 'admin-login' && <section className="admin-login-card panel">
-        <span className="eyebrow">AREA TERBATAS</span>
-        <LockKeyhole size={34} />
-        <h1>Login Admin</h1>
-        <p className="muted">Halaman ini hanya untuk pengelola BERANTAS JUDOL.</p>
-        <form onSubmit={adminLogin}>
-          <label>Email admin<input type="email" name="email" autoComplete="username" required /></label>
-          <label>Kata sandi<input type="password" name="password" autoComplete="current-password" required /></label>
-          <button className="btn primary" disabled={busy}>{busy ? 'Memeriksa...' : 'Masuk sebagai Admin'} <ArrowUpRight size={16}/></button>
-          <button type="button" className="btn secondary" onClick={() => {setPage('home');setError('');}}>Kembali ke Beranda</button>
-        </form>
-      </section>}
-
-      {page === 'help' && <HelpPage onBack={() => setPage('home')} />}
-    </main>
-
-    <footer className="public-footer">
-      <b>BERANTAS JUDOL</b>
-      <span>Platform independen untuk edukasi dan pelaporan.</span>
-    </footer>
-  </div>;
-}
-
-function Stat({ title, value }) {
-  return <div className="stat-card"><span>{title}</span><strong>{value}</strong></div>;
-}
-
-function Feature({ title, text, onClick }) {
-  return <button className="feature-card" onClick={onClick}>
-    <ShieldCheck size={23}/><h3>{title}</h3><p>{text}</p><span>Selengkapnya →</span>
-  </button>;
-}
-
-function AdminReportDetail({ report, onClose, onStatus, onEvidence, busy }) {
-  return <div className="modal-backdrop">
-    <section className="detail-modal">
-      <div className="modal-head">
-        <div><span className="eyebrow">DETAIL LAPORAN</span><h2>{report.ticket_number}</h2></div>
-        <button className="btn secondary" onClick={onClose}><X size={17}/></button>
+        <div className="searchbox" style={{ maxWidth: 550 }}>
+          <MapPin size={18} />
+          <input
+            id="help-location"
+            value={location}
+            onChange={e => setLocation(e.target.value)}
+            placeholder="Contoh: Yogyakarta, Sleman, Jakarta..."
+          />
+        </div>
       </div>
-      <div className="detail-grid">
-        <p><span>Kategori</span><b>{report.category}</b></p>
-        <p><span>Status</span><StatusBadge status={report.status}/></p>
-        <p><span>Nomor HP pelapor</span><b>{report.reporter_phone || '-'}</b></p>
-        <p><span>Nomor terkait</span><b>{report.phone_number || '-'}</b></p>
-        <p><span>Tanggal</span><b>{new Date(report.created_at).toLocaleString('id-ID')}</b></p>
-        <p className="wide"><span>Tautan terkait</span><b>{report.report_url || '-'}</b></p>
-        <p className="wide"><span>Kronologi</span><b>{report.chronology}</b></p>
-        {report.rejection_reason && <p className="wide"><span>Alasan penolakan</span><b>{report.rejection_reason}</b></p>}
+
+      <div className="help-grid">
+        {services.map(service => (
+          <article key={service.name} className="panel help-card">
+            <div className="feature-icon"><MapPin size={22} /></div>
+            <h3>{service.name}</h3>
+            <p className="muted small">{service.description}</p>
+
+            <a
+              className="btn primary full"
+              href={mapsUrl(service.query)}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <Search size={16} />
+              Cari Lokasi
+            </a>
+
+            <a
+              className="btn secondary full"
+              href={mapsUrl(service.query, true)}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <Navigation size={16} />
+              Petunjuk Arah
+            </a>
+          </article>
+        ))}
       </div>
-      {report.evidence_url && <button className="btn secondary" onClick={() => onEvidence(report.evidence_url)}><Eye size={16}/> Lihat bukti</button>}
-      <div className="admin-status-actions">
-        <h3>Ubah status</h3>
-        {Object.keys(STATUS).map(status => <button
-          key={status}
-          className={`btn ${report.status === status ? 'primary' : 'secondary'}`}
-          disabled={busy || report.status === status}
-          onClick={() => onStatus(report, status)}
-        >{STATUS[status].label}</button>)}
+
+      <div className="notice" style={{ marginTop: 22 }}>
+        <AlertCircle size={18} />
+        <span>
+          Hasil pencarian berasal dari Google Maps. Periksa kembali alamat,
+          nomor kontak, dan ketersediaan layanan sebelum berkunjung.
+        </span>
+      </div>
+
+      <div className="panel" style={{ padding: 22, marginTop: 24 }}>
+        <span className="eyebrow">ASISTEN DIGITAL</span>
+        <h2 style={{ marginTop: 8 }}>Chatbot AI BERANTAS JUDOL</h2>
+        <p className="muted">
+          Tanyakan seputar dampak judi online, tanda kecanduan,
+          langkah pemulihan, atau cara mendapatkan bantuan.
+        </p>
+        <ChatWidget standalone />
       </div>
     </section>
-  </div>;
+  );
 }
+
+/* =========================================
+   CHATBOT
+   API CHAT TETAP MENGGUNAKAN /api/chat
+   ========================================= */
 
 function ChatWidget({ standalone = false }) {
   const [open, setOpen] = useState(standalone);
   const [input, setInput] = useState('');
+  const [messages, setMessages] = useState([
+    {
+      role: 'assistant',
+      content: 'Halo! Saya asisten BERANTAS JUDOL. Kamu bisa bertanya tentang dampak judi online, cara mencari bantuan, atau informasi pelaporan. Ada yang ingin kamu tanyakan?'
+    }
+  ]);
+
   const [sending, setSending] = useState(false);
-  const [messages, setMessages] = useState([{
-    role: 'assistant',
-    content: 'Halo! Saya asisten BERANTAS JUDOL. Silakan tanyakan tentang bahaya judi online, tanda kecanduan, cara menghindari, atau langkah pemulihan.'
-  }]);
+  const [listening, setListening] = useState(false);
   const [voiceError, setVoiceError] = useState('');
+  const [speaking, setSpeaking] = useState(false);
 
   async function sendMessage(event) {
     event.preventDefault();
-    const question = input.trim();
-    if (!question || sending) return;
 
-    setMessages(prev => [...prev, { role: 'user', content: question }]);
+    const message = input.trim();
+    if (!message || sending) return;
+
+    setMessages(prev => [...prev, { role: 'user', content: message }]);
     setInput('');
     setSending(true);
     setVoiceError('');
@@ -612,108 +1602,226 @@ function ChatWidget({ standalone = false }) {
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: question })
+        body: JSON.stringify({ message })
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Chatbot tidak dapat dihubungi.');
 
-      const answer = data.reply || data.response || data.answer || data.text ||
-        data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('\n');
+      const data = await response.json().catch(() => ({}));
 
-      if (!answer) throw new Error('Jawaban chatbot kosong.');
-      setMessages(prev => [...prev, { role: 'assistant', content: answer }]);
+      if (!response.ok) {
+        throw new Error(
+          data.error || data.message ||
+          `Permintaan gagal (${response.status}).`
+        );
+      }
+
+      const answer =
+        data.reply ||
+        data.response ||
+        data.answer ||
+        data.text ||
+        data.candidates?.[0]?.content?.parts
+          ?.map(part => part.text || '')
+          .join('\n');
+
+      if (!answer) {
+        throw new Error('Jawaban AI kosong. Coba lagi.');
+      }
+
+      setMessages(prev => [
+        ...prev,
+        { role: 'assistant', content: answer }
+      ]);
+
     } catch (err) {
-      setMessages(prev => [...prev, {
-        role: 'assistant',
-        content: `Maaf, terjadi kendala: ${err.message}`
-      }]);
+      setMessages(prev => [
+        ...prev,
+        {
+          role: 'assistant',
+          content: `Maaf, chatbot sedang mengalami kendala: ${err.message}`
+        }
+      ]);
     } finally {
       setSending(false);
     }
   }
 
-  function voiceInput() {
-    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!Recognition) {
-      setVoiceError('Browser belum mendukung input suara. Gunakan Chrome atau Edge.');
+  function startListening() {
+    const SpeechRecognition =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      setVoiceError('Mikrofon belum didukung browser ini. Coba Chrome atau Edge.');
       return;
     }
-    const recognition = new Recognition();
+
+    setVoiceError('');
+
+    const recognition = new SpeechRecognition();
     recognition.lang = 'id-ID';
-    recognition.onresult = e => setInput(v => `${v} ${e.results[0][0].transcript}`.trim());
-    recognition.onerror = () => setVoiceError('Mikrofon tidak dapat digunakan.');
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+
+    recognition.onstart = () => setListening(true);
+
+    recognition.onresult = event => {
+      setInput(prev =>
+        `${prev}${prev ? ' ' : ''}${event.results[0][0].transcript}`
+      );
+    };
+
+    recognition.onerror = event => {
+      setVoiceError(
+        event.error === 'not-allowed'
+          ? 'Izin mikrofon ditolak. Aktifkan izin mikrofon di browser.'
+          : 'Suara belum berhasil dikenali. Silakan coba lagi.'
+      );
+    };
+
+    recognition.onend = () => setListening(false);
     recognition.start();
   }
 
-  function speak(text) {
-    if (!window.speechSynthesis) return;
+  function readAloud(text) {
+    if (!('speechSynthesis' in window)) {
+      setVoiceError('Fitur pembaca suara tidak didukung browser ini.');
+      return;
+    }
+
     window.speechSynthesis.cancel();
+
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = 'id-ID';
-    utterance.rate = 0.95;
+    utterance.rate = 0.92;
+    utterance.pitch = 0.95;
+
+    const voices = window.speechSynthesis.getVoices();
+    const indo = voices.filter(v =>
+      v.lang && v.lang.toLowerCase().startsWith('id')
+    );
+
+    utterance.voice = indo[0] || null;
+    utterance.onstart = () => setSpeaking(true);
+    utterance.onend = () => setSpeaking(false);
+    utterance.onerror = () => setSpeaking(false);
+
     window.speechSynthesis.speak(utterance);
   }
 
-  return <div className={`bj-chat-root ${standalone ? 'bj-chat-standalone' : ''}`}>
-    {open && <section className="bj-chat-panel">
-      <header className="bj-chat-head">
-        <div className="bj-chat-avatar"><Bot size={20}/></div>
-        <div className="bj-chat-title"><strong>Asisten BERANTAS JUDOL</strong><span>Siap membantu</span></div>
-        {!standalone && <button className="bj-chat-close" onClick={() => setOpen(false)}><X size={18}/></button>}
-      </header>
-      <div className="bj-chat-messages">
-        {messages.map((m, i) => <div key={i} className={`bj-chat-row ${m.role}`}>
-          <div className="bj-chat-bubble">{m.content}
-            {m.role === 'assistant' && <button className="bj-chat-read" onClick={() => speak(m.content)}><Volume2 size={13}/> Bacakan</button>}
+  function stopSpeaking() {
+    window.speechSynthesis?.cancel();
+    setSpeaking(false);
+  }
+
+  return (
+    <div className={`bj-chat-root ${standalone ? 'bj-chat-standalone' : ''}`}>
+      {open && (
+        <section className="bj-chat-panel" aria-label="Chatbot BERANTAS JUDOL">
+          <header className="bj-chat-head">
+            <div className="bj-chat-avatar"><Bot size={19} /></div>
+
+            <div className="bj-chat-title">
+              <strong>Asisten BERANTAS JUDOL</strong>
+              <span><i /> Siap membantu</span>
+            </div>
+
+            {!standalone && (
+              <button
+                className="bj-chat-close"
+                onClick={() => {
+                  setOpen(false);
+                  stopSpeaking();
+                }}
+                aria-label="Tutup chatbot"
+              >
+                <X size={19} />
+              </button>
+            )}
+          </header>
+
+          <div className="bj-chat-messages" aria-live="polite">
+            {messages.map((item, index) => (
+              <div className={`bj-chat-row ${item.role}`} key={index}>
+                <div className="bj-chat-bubble">
+                  {item.content}
+
+                  {item.role === 'assistant' && (
+                    <button
+                      className="bj-chat-read"
+                      onClick={() => readAloud(item.content)}
+                      title="Bacakan jawaban"
+                    >
+                      <Volume2 size={14} />
+                      <span>Bacakan</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+
+            {sending && (
+              <div className="bj-chat-row assistant">
+                <div className="bj-chat-bubble bj-chat-typing">
+                  Sedang menyiapkan jawaban...
+                </div>
+              </div>
+            )}
           </div>
-        </div>)}
-        {sending && <div className="bj-chat-bubble bj-chat-typing">Sedang menyiapkan jawaban...</div>}
-      </div>
-      {voiceError && <div className="bj-chat-error">{voiceError}</div>}
-      <form className="bj-chat-compose" onSubmit={sendMessage}>
-        <button type="button" className="bj-chat-tool" onClick={voiceInput} title="Input suara"><Mic size={17}/></button>
-        <input value={input} onChange={e => setInput(e.target.value)} placeholder="Tulis pertanyaan..." />
-        <button className="bj-chat-send" disabled={sending || !input.trim()}><Send size={17}/></button>
-      </form>
-      <div className="bj-chat-foot">Informasi edukasi, bukan pengganti bantuan profesional.</div>
-    </section>}
-    {!standalone && <button className="bj-chat-launch" onClick={() => setOpen(v => !v)}>
-      <MessageCircle size={20}/> <span>{open ? 'Tutup' : 'Tanya AI'}</span>
-    </button>}
-  </div>;
-}
 
-function HelpPage({ onBack }) {
-  const [location, setLocation] = useState('');
-  const services = [
-    ['Rumah Sakit Jiwa', 'Rumah Sakit Jiwa'],
-    ['Psikolog', 'Psikolog'],
-    ['Psikiater', 'Dokter Psikiater'],
-    ['Klinik Kesehatan Jiwa', 'Klinik Kesehatan Jiwa'],
-    ['Puskesmas', 'Puskesmas layanan kesehatan jiwa'],
-    ['Pusat Rehabilitasi', 'Pusat rehabilitasi kesehatan mental'],
-    ['Konseling Kesehatan Mental', 'Konseling kesehatan mental']
-  ];
+          {voiceError && (
+            <div className="bj-chat-error">{voiceError}</div>
+          )}
 
-  const maps = query => `https://www.google.com/maps/search/?api=1&query=${
-    encodeURIComponent(`${query} ${location}`.trim())
-  }`;
+          <form className="bj-chat-compose" onSubmit={sendMessage}>
+            <button
+              type="button"
+              className={`bj-chat-tool ${listening ? 'active' : ''}`}
+              onClick={startListening}
+              title="Gunakan mikrofon"
+              disabled={listening}
+            >
+              <Mic size={17} />
+            </button>
 
-  return <section className="help-page">
-    <button className="btn secondary" onClick={onBack}>← Kembali</button>
-    <span className="eyebrow">RUANG BANTUAN</span>
-    <h1>Kamu Tidak Harus Menghadapi Ini Sendirian</h1>
-    <p className="muted">Cari layanan pendampingan profesional di wilayah Anda.</p>
-    <label>Kota atau daerah
-      <input value={location} onChange={e => setLocation(e.target.value)} placeholder="Contoh: Yogyakarta, Sleman, Jakarta"/>
-    </label>
-    <div className="help-grid">
-      {services.map(([name, query]) => <article className="panel help-card" key={name}>
-        <MapPin size={22}/><h3>{name}</h3>
-        <a className="btn primary" href={maps(query)} target="_blank" rel="noreferrer"><Search size={15}/> Cari di Google Maps</a>
-        <a className="btn secondary" href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${query} ${location}`.trim())}`} target="_blank" rel="noreferrer"><Navigation size={15}/> Petunjuk arah</a>
-      </article>)}
+            <input
+              value={input}
+              onChange={e => setInput(e.target.value)}
+              placeholder="Tulis pertanyaan..."
+              aria-label="Tulis pertanyaan"
+            />
+
+            <button
+              type="submit"
+              className="bj-chat-send"
+              disabled={sending || !input.trim()}
+              title="Kirim"
+            >
+              <Send size={17} />
+            </button>
+          </form>
+
+          <div className="bj-chat-foot">
+            Informasi edukasi, bukan pengganti bantuan profesional.
+          </div>
+        </section>
+      )}
+
+      {!standalone && (
+        <button
+          className={`bj-chat-launch ${open ? 'is-open' : ''}`}
+          onClick={() => setOpen(value => !value)}
+          aria-label={open ? 'Tutup chatbot' : 'Buka chatbot'}
+        >
+          {open ? <X size={22} /> : <MessageCircle size={23} />}
+          <span>{open ? 'Tutup' : 'Tanya AI'}</span>
+        </button>
+      )}
+
+      {speaking && (
+        <button className="bj-chat-stop" onClick={stopSpeaking}>
+          <Square size={13} />
+          Hentikan suara
+        </button>
+      )}
     </div>
-    <Notice>Periksa kembali alamat, kontak, dan jenis layanan sebelum berkunjung. Tidak semua fasilitas menangani kecanduan judi online secara khusus.</Notice>
-  </section>;
+  );
 }
