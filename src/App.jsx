@@ -85,8 +85,8 @@ export default function App() {
   const [statusChecked, setStatusChecked] = useState(false);
 
   // Pratinjau bukti laporan ditampilkan di modal halaman yang sama.
-  const [previewUrl, setPreviewUrl] = useState('');
-  const [previewType, setPreviewType] = useState('');
+  const [previewItems, setPreviewItems] = useState([]);
+  const [previewIndex, setPreviewIndex] = useState(0);
   const [previewLoading, setPreviewLoading] = useState(false);
 
   useEffect(() => {
@@ -248,12 +248,11 @@ export default function App() {
 
     const form = event.currentTarget;
     const fd = new FormData(form);
+    const uploadedEvidencePaths = [];
 
     setBusy(true);
     setError('');
     setMessage('');
-
-    let evidencePath = null;
 
     try {
       const category = String(fd.get('category') || '').trim();
@@ -261,24 +260,28 @@ export default function App() {
       const reportedPhone = String(fd.get('phone_number') || '').trim();
       const reporterPhone = String(fd.get('reporter_phone') || '').trim();
       const chronology = String(fd.get('chronology') || '').trim();
-      const file = fd.get('evidence');
+      const files = fd.getAll('evidence').filter(file => file && file.size > 0);
 
       if (!category || !chronology || !reporterPhone) {
         throw new Error('Lengkapi kategori, nomor telepon pelapor, dan kronologi.');
       }
 
-      if (file && file.size > 0) {
+      if (files.length > 10) {
+        throw new Error('Maksimal 10 file bukti untuk setiap laporan.');
+      }
+
+      for (const file of files) {
         if (file.size > MAX_FILE_SIZE) {
-          throw new Error('Ukuran bukti maksimal 10 MB.');
+          throw new Error(`Ukuran file "${file.name}" melebihi 10 MB.`);
         }
-
         if (!ALLOWED_FILES.includes(file.type)) {
-          throw new Error('Format bukti harus JPG, PNG, WEBP, atau PDF.');
+          throw new Error(`Format file "${file.name}" tidak didukung. Gunakan JPG, PNG, WEBP, atau PDF.`);
         }
+      }
 
+      for (const file of files) {
         const extension = file.name.split('.').pop()?.toLowerCase() || 'bin';
-        evidencePath = `public-inbox/${makeId()}.${extension}`;
-
+        const evidencePath = `public-inbox/${makeId()}.${extension}`;
         const { error: uploadError } = await supabase.storage
           .from('report-evidence')
           .upload(evidencePath, file, {
@@ -287,9 +290,16 @@ export default function App() {
           });
 
         if (uploadError) {
-          throw new Error(`Bukti gagal diunggah: ${uploadError.message}`);
+          throw new Error(`Bukti "${file.name}" gagal diunggah: ${uploadError.message}`);
         }
+        uploadedEvidencePaths.push(evidencePath);
       }
+
+      // Kolom evidence_url lama tetap dipakai: satu file disimpan sebagai path biasa,
+      // beberapa file disimpan sebagai JSON array agar tetap kompatibel dengan RPC lama.
+      const evidenceValue = uploadedEvidencePaths.length > 1
+        ? JSON.stringify(uploadedEvidencePaths)
+        : (uploadedEvidencePaths[0] || null);
 
       const { data, error: submitError } = await supabase.rpc(
         'submit_public_report',
@@ -299,7 +309,7 @@ export default function App() {
           p_phone_number: reportedPhone || null,
           p_reporter_phone: reporterPhone,
           p_chronology: chronology,
-          p_evidence_path: evidencePath
+          p_evidence_path: evidenceValue
         }
       );
 
@@ -313,21 +323,17 @@ export default function App() {
       }
 
       form.reset();
-      setMessage(`Laporan berhasil dikirim. Simpan nomor tiket: ${ticketNumber}`);
-      setStatusResult({
-        ticket_number: ticketNumber,
-        status: 'menunggu'
-      });
+      setMessage(`Laporan berhasil dikirim dengan ${uploadedEvidencePaths.length} file bukti. Simpan nomor tiket: ${ticketNumber}`);
+      setStatusResult({ ticket_number: ticketNumber, status: 'menunggu' });
       setStatusChecked(false);
       setPage('status');
 
     } catch (err) {
-      if (evidencePath) {
+      if (uploadedEvidencePaths.length) {
         await supabase.storage
           .from('report-evidence')
-          .remove([evidencePath]);
+          .remove(uploadedEvidencePaths);
       }
-
       setError(err.message || 'Terjadi kesalahan saat mengirim laporan.');
     } finally {
       setBusy(false);
@@ -416,56 +422,64 @@ export default function App() {
     setBusy(false);
   }
 
-  async function viewEvidence(path) {
-    if (!path) {
+  async function viewEvidence(value) {
+    if (!value) {
       setError('Bukti laporan tidak ditemukan.');
       return;
     }
 
     setError('');
-    setPreviewUrl('');
-    setPreviewType('');
+    setPreviewItems([]);
+    setPreviewIndex(0);
     setPreviewLoading(true);
 
     try {
-      let filePath = String(path).trim();
-
-      // Kolom evidence_url dapat berisi object path atau URL Storage lengkap.
-      if (/^https?:\/\//i.test(filePath)) {
-        const marker = '/storage/v1/object/';
-        const markerIndex = filePath.indexOf(marker);
-        const bucketMarker = '/report-evidence/';
-        const bucketIndex = filePath.indexOf(bucketMarker);
-
-        if (bucketIndex !== -1) {
-          filePath = filePath.slice(bucketIndex + bucketMarker.length).split('?')[0];
-        } else if (markerIndex !== -1) {
-          throw new Error('URL bukti tidak mengarah ke bucket report-evidence.');
-        } else {
-          throw new Error('Format URL bukti laporan tidak dikenali.');
-        }
-      }
-
+      let paths;
+      const rawValue = String(value).trim();
       try {
-        filePath = decodeURIComponent(filePath);
+        const parsed = JSON.parse(rawValue);
+        paths = Array.isArray(parsed) ? parsed : [rawValue];
       } catch {
-        // Gunakan path asli jika karakter URL tidak perlu didekode.
+        paths = [rawValue];
       }
 
-      filePath = filePath.replace(/^\/+/, '');
-      if (!filePath) throw new Error('Lokasi file bukti kosong.');
+      paths = paths.filter(item => typeof item === 'string' && item.trim());
+      if (!paths.length) throw new Error('Daftar file bukti kosong atau tidak valid.');
 
-      const { data, error: evidenceError } = await supabase.storage
-        .from('report-evidence')
-        .createSignedUrl(filePath, 300);
+      const items = await Promise.all(paths.map(async (rawPath, index) => {
+        let filePath = rawPath.trim();
 
-      if (evidenceError) throw evidenceError;
-      if (!data?.signedUrl) throw new Error('Link pratinjau bukti gagal dibuat.');
+        if (/^https?:\/\//i.test(filePath)) {
+          const bucketMarker = '/report-evidence/';
+          const bucketIndex = filePath.indexOf(bucketMarker);
+          if (bucketIndex !== -1) {
+            filePath = filePath.slice(bucketIndex + bucketMarker.length).split('?')[0];
+          } else {
+            throw new Error(`URL bukti nomor ${index + 1} tidak mengarah ke bucket report-evidence.`);
+          }
+        }
 
-      const cleanPath = filePath.split('?')[0].toLowerCase();
-      const isPdf = cleanPath.endsWith('.pdf');
-      setPreviewType(isPdf ? 'pdf' : 'image');
-      setPreviewUrl(data.signedUrl);
+        try { filePath = decodeURIComponent(filePath); } catch { /* keep original path */ }
+        filePath = filePath.replace(/^\/+/, '');
+        if (!filePath) throw new Error(`Lokasi file bukti nomor ${index + 1} kosong.`);
+
+        const { data, error: evidenceError } = await supabase.storage
+          .from('report-evidence')
+          .createSignedUrl(filePath, 300);
+        if (evidenceError) throw new Error(`Bukti nomor ${index + 1}: ${evidenceError.message}`);
+        if (!data?.signedUrl) throw new Error(`Link pratinjau bukti nomor ${index + 1} gagal dibuat.`);
+
+        const fileName = filePath.split('/').pop() || `Bukti ${index + 1}`;
+        return {
+          path: filePath,
+          url: data.signedUrl,
+          name: fileName,
+          type: filePath.toLowerCase().split('?')[0].endsWith('.pdf') ? 'pdf' : 'image'
+        };
+      }));
+
+      setPreviewItems(items);
+      setPreviewIndex(0);
     } catch (err) {
       setError(`Bukti tidak dapat dibuka: ${err.message || 'Kesalahan tidak diketahui.'}`);
     } finally {
@@ -474,8 +488,8 @@ export default function App() {
   }
 
   function closeEvidencePreview() {
-    setPreviewUrl('');
-    setPreviewType('');
+    setPreviewItems([]);
+    setPreviewIndex(0);
     setPreviewLoading(false);
   }
 
@@ -554,8 +568,9 @@ export default function App() {
         onLogout={logout}
         onStatus={updateStatus}
         onEvidence={viewEvidence}
-        previewUrl={previewUrl}
-        previewType={previewType}
+        previewItems={previewItems}
+        previewIndex={previewIndex}
+        setPreviewIndex={setPreviewIndex}
         previewLoading={previewLoading}
         onClosePreview={closeEvidencePreview}
       />
@@ -913,8 +928,9 @@ function AdminDashboard({
   onLogout,
   onStatus,
   onEvidence,
-  previewUrl,
-  previewType,
+  previewItems,
+  previewIndex,
+  setPreviewIndex,
   previewLoading,
   onClosePreview
 }) {
@@ -1133,11 +1149,11 @@ function AdminDashboard({
         />
       )}
 
-      {(previewLoading || previewUrl) && (
+      {(previewLoading || previewItems.length > 0) && (
         <div
           className="detail-modal evidence-preview-modal"
           style={{ zIndex: 10020 }}
-          onClick={onClosePreview}
+          onClick={closeEvidencePreview}
           role="presentation"
         >
           <section
@@ -1151,9 +1167,11 @@ function AdminDashboard({
             <div className="modal-head">
               <div>
                 <h2>Pratinjau Bukti Laporan</h2>
-                <p className="muted">Bukti ditampilkan langsung di halaman ini.</p>
+                <p className="muted">
+                  {previewLoading ? 'Memuat bukti laporan...' : `Bukti ${previewIndex + 1} dari ${previewItems.length}`}
+                </p>
               </div>
-              <button className="btn secondary" type="button" onClick={onClosePreview} aria-label="Tutup pratinjau">
+              <button className="btn secondary" type="button" onClick={closeEvidencePreview} aria-label="Tutup pratinjau">
                 <X size={18} />
               </button>
             </div>
@@ -1163,19 +1181,41 @@ function AdminDashboard({
                 <div className="spinner" />
                 <p>Memuat bukti laporan...</p>
               </div>
-            ) : previewType === 'pdf' ? (
+            ) : previewItems[previewIndex]?.type === 'pdf' ? (
               <iframe
-                title="Bukti laporan PDF"
-                src={previewUrl}
-                style={{ width: '100%', height: '70vh', border: 0, borderRadius: 10, background: '#fff' }}
+                title={`Bukti laporan PDF ${previewIndex + 1}`}
+                src={previewItems[previewIndex].url}
+                style={{ width: '100%', height: '65vh', border: 0, borderRadius: 10, background: '#fff' }}
               />
             ) : (
-              <div style={{ minHeight: 220, maxHeight: '70vh', overflow: 'auto', display: 'grid', placeItems: 'center', padding: 12 }}>
+              <div style={{ minHeight: 220, maxHeight: '65vh', overflow: 'auto', display: 'grid', placeItems: 'center', padding: 12 }}>
                 <img
-                  src={previewUrl}
-                  alt="Bukti laporan"
-                  style={{ display: 'block', maxWidth: '100%', maxHeight: '68vh', objectFit: 'contain', borderRadius: 10 }}
+                  src={previewItems[previewIndex]?.url}
+                  alt={`Bukti laporan ${previewIndex + 1}`}
+                  style={{ display: 'block', maxWidth: '100%', maxHeight: '63vh', objectFit: 'contain', borderRadius: 10 }}
                 />
+              </div>
+            )}
+
+            {!previewLoading && previewItems.length > 1 && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginTop: 14 }}>
+                <button
+                  className="btn secondary"
+                  type="button"
+                  disabled={previewIndex === 0}
+                  onClick={() => setPreviewIndex(index => Math.max(0, index - 1))}
+                >
+                  Sebelumnya
+                </button>
+                <span className="muted small">{previewIndex + 1} / {previewItems.length}</span>
+                <button
+                  className="btn secondary"
+                  type="button"
+                  disabled={previewIndex === previewItems.length - 1}
+                  onClick={() => setPreviewIndex(index => Math.min(previewItems.length - 1, index + 1))}
+                >
+                  Berikutnya
+                </button>
               </div>
             )}
           </section>
@@ -1189,46 +1229,53 @@ function AdminDashboard({
    ========================================= */
 
 function NewReport({ onSubmit, loading }) {
-  const [preview, setPreview] = useState(null);
+  const [previews, setPreviews] = useState([]);
   const [fileSize, setFileSize] = useState('');
 
   function handleFileChange(event) {
-    const file = event.target.files?.[0];
-
-    if (!file) {
-      setPreview(null);
+    const files = Array.from(event.target.files || []);
+    if (files.length > 10) {
+      alert('Maksimal 10 file bukti untuk setiap laporan.');
+      event.target.value = '';
+      setPreviews([]);
       setFileSize('');
       return;
     }
 
-    if (!ALLOWED_FILES.includes(file.type)) {
-      alert('Format bukti harus JPG, PNG, WEBP, atau PDF.');
-      event.target.value = '';
-      return;
+    for (const file of files) {
+      if (!ALLOWED_FILES.includes(file.type)) {
+        alert(`Format file "${file.name}" tidak didukung. Gunakan JPG, PNG, WEBP, atau PDF.`);
+        event.target.value = '';
+        setPreviews([]);
+        setFileSize('');
+        return;
+      }
+      if (file.size > MAX_FILE_SIZE) {
+        alert(`Ukuran file "${file.name}" melebihi 10 MB.`);
+        event.target.value = '';
+        setPreviews([]);
+        setFileSize('');
+        return;
+      }
     }
 
-    if (file.size > MAX_FILE_SIZE) {
-      alert('Ukuran file maksimal 10 MB.');
-      event.target.value = '';
-      return;
-    }
-
-    setFileSize(`${(file.size / 1024 / 1024).toFixed(2)} MB`);
-
-    if (file.type.startsWith('image/')) {
-      setPreview(URL.createObjectURL(file));
-    } else {
-      setPreview('pdf');
-    }
+    const nextPreviews = files.map(file => ({
+      name: file.name,
+      type: file.type === 'application/pdf' ? 'pdf' : 'image',
+      url: file.type.startsWith('image/') ? URL.createObjectURL(file) : ''
+    }));
+    setPreviews(nextPreviews);
+    const totalSize = files.reduce((sum, file) => sum + file.size, 0);
+    setFileSize(`${files.length} file • ${(totalSize / 1024 / 1024).toFixed(2)} MB total`);
   }
 
   useEffect(() => {
     return () => {
-      if (preview && preview !== 'pdf') {
-        URL.revokeObjectURL(preview);
-      }
+      previews.forEach(item => {
+        if (item.url) URL.revokeObjectURL(item.url);
+      });
     };
-  }, [preview]);
+  }, [previews]);
 
   return (
     <section className="form-panel">
@@ -1250,91 +1297,61 @@ function NewReport({ onSubmit, loading }) {
             <select name="category" required defaultValue="">
               <option value="" disabled>Pilih kategori</option>
               {categories.map(category => (
-                <option key={category} value={category}>
-                  {category}
-                </option>
+                <option key={category} value={category}>{category}</option>
               ))}
             </select>
           </label>
 
           <label>
             Tautan situs atau akun terkait
-            <input
-              name="report_url"
-              type="text"
-              placeholder="https:// atau nama akun"
-            />
+            <input name="report_url" type="text" placeholder="https:// atau nama akun" />
           </label>
 
           <label>
             Nomor telepon terkait
-            <input
-              name="phone_number"
-              type="tel"
-              placeholder="Nomor pihak yang dilaporkan (jika ada)"
-            />
+            <input name="phone_number" type="tel" placeholder="Nomor pihak yang dilaporkan (jika ada)" />
           </label>
 
           <label>
             Nomor telepon pelapor
-            <input
-              name="reporter_phone"
-              type="tel"
-              placeholder="Nomor telepon aktif milikmu"
-              required
-            />
-            <small className="muted">
-              Nomor ini digunakan untuk memeriksa status laporan.
-            </small>
+            <input name="reporter_phone" type="tel" placeholder="Nomor telepon aktif milikmu" required />
+            <small className="muted">Nomor ini digunakan untuk memeriksa status laporan.</small>
           </label>
 
           <label className="full-width">
             Kronologi laporan
-            <textarea
-              name="chronology"
-              rows="6"
-              placeholder="Jelaskan kejadian, waktu, dan informasi pendukung secara lengkap..."
-              required
-            />
+            <textarea name="chronology" rows="6" placeholder="Jelaskan kejadian, waktu, dan informasi pendukung secara lengkap..." required />
           </label>
 
           <label className="full-width">
-            Bukti pendukung
+            Bukti pendukung (bisa lebih dari satu)
             <div className="upload">
               <Upload size={22} />
-              <span>Pilih file bukti</span>
-              <small>JPG, PNG, WEBP, atau PDF. Maksimal 10 MB.</small>
+              <span>Pilih beberapa file bukti</span>
+              <small>JPG, PNG, WEBP, atau PDF • Maksimal 10 file • Maksimal 10 MB per file.</small>
               <input
                 name="evidence"
                 type="file"
                 accept=".jpg,.jpeg,.png,.webp,.pdf"
+                multiple
                 onChange={handleFileChange}
               />
             </div>
 
-            {fileSize && (
-              <p className="small muted">Ukuran file: {fileSize}</p>
-            )}
+            {fileSize && <p className="small muted">{fileSize}</p>}
 
-            {preview && (
-              <div className="evidence-preview">
-                {preview === 'pdf' ? (
-                  <div className="notice">
-                    <FileText size={20} />
-                    Bukti PDF berhasil dipilih.
+            {previews.length > 0 && (
+              <div className="evidence-preview" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(130px, 1fr))', gap: 12, marginTop: 12 }}>
+                {previews.map((item, index) => (
+                  <div key={`${item.name}-${index}`} className="panel" style={{ padding: 10, minWidth: 0 }}>
+                    {item.type === 'pdf' ? (
+                      <div style={{ height: 100, display: 'grid', placeItems: 'center' }}><FileText size={32} /></div>
+                    ) : (
+                      <img src={item.url} alt={`Pratinjau ${item.name}`} style={{ width: '100%', height: 100, objectFit: 'contain', borderRadius: 8 }} />
+                    )}
+                    <small className="muted" style={{ display: 'block', overflowWrap: 'anywhere', marginTop: 6 }}>{item.name}</small>
                   </div>
-                ) : (
-                  <img
-                    src={preview}
-                    alt="Pratinjau bukti laporan"
-                    style={{
-                      maxWidth: '220px',
-                      maxHeight: '180px',
-                      objectFit: 'contain',
-                      borderRadius: '8px'
-                    }}
-                  />
-                )}
+                ))}
               </div>
             )}
           </label>
@@ -1342,10 +1359,7 @@ function NewReport({ onSubmit, loading }) {
 
         <div className="notice" style={{ marginTop: 20 }}>
           <ShieldCheck size={18} />
-          <span>
-            Simpan nomor tiket yang akan diberikan setelah laporan berhasil
-            dikirim. Jangan membagikan nomor telepon pelapor kepada pihak lain.
-          </span>
+          <span>Simpan nomor tiket yang akan diberikan setelah laporan berhasil dikirim. Jangan membagikan nomor telepon pelapor kepada pihak lain.</span>
         </div>
 
         <div className="form-actions">
@@ -1539,7 +1553,7 @@ function ReportDetail({
                 onClick={() => onEvidence(report.evidence_url)}
               >
                 <Eye size={17} />
-                Lihat Bukti
+                Lihat {(() => { try { const parsed = JSON.parse(report.evidence_url); return Array.isArray(parsed) ? `${parsed.length} Bukti` : 'Bukti'; } catch { return 'Bukti'; } })()}
               </button>
             </div>
           )}
