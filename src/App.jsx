@@ -855,6 +855,8 @@ function AdminDashboard({
   onStatus,
   onEvidence
 }) {
+  const [activeView, setActiveView] = useState('dashboard');
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -862,20 +864,18 @@ function AdminDashboard({
           <div className="brand-mark">
             <ShieldCheck size={24} />
           </div>
-          <div><b>BERANTAS</b><span>JUDOL</span></div>
+          <div>
+            <b>BERANTAS</b>
+            <span>JUDOL</span>
+          </div>
         </div>
 
         <div className="side-label">PANEL ADMIN</div>
 
         <button
           type="button"
-          className="nav-item active"
-          onClick={() => {
-            window.scrollTo({
-              top: 0,
-              behavior: 'smooth'
-            });
-          }}
+          className={`nav-item ${activeView === 'dashboard' ? 'active' : ''}`}
+          onClick={() => setActiveView('dashboard')}
         >
           <LayoutDashboard size={18} />
           Dashboard
@@ -883,13 +883,8 @@ function AdminDashboard({
 
         <button
           type="button"
-          className="nav-item"
-          onClick={() => {
-            document.querySelector('.panel')?.scrollIntoView({
-              behavior: 'smooth',
-              block: 'start'
-            });
-          }}
+          className={`nav-item ${activeView === 'reports' ? 'active' : ''}`}
+          onClick={() => setActiveView('reports')}
         >
           <FileText size={18} />
           Data Laporan
@@ -919,7 +914,11 @@ function AdminDashboard({
         <header className="topbar">
           <div>
             <span className="eyebrow">PANEL PENGELOLA</span>
-            <h1>Dashboard Admin</h1>
+            <h1>
+              {activeView === 'dashboard'
+                ? 'Dashboard Admin'
+                : 'Data Laporan'}
+            </h1>
           </div>
           <span className="role-tag">ADMINISTRATOR</span>
         </header>
@@ -928,119 +927,132 @@ function AdminDashboard({
           {error && <Notice type="error">{error}</Notice>}
           {message && <Notice type="success">{message}</Notice>}
 
-          <section className="stats-grid">
-            <Stat
-              title="Total Laporan"
-              value={total}
-              icon={<FileText />}
-            />
-            <Stat
-              title="Menunggu"
-              value={reports.filter(r => r.status === 'menunggu').length}
-              icon={<Clock3 />}
-            />
-            <Stat
-              title="Diproses"
-              value={reports.filter(r => r.status === 'diproses').length}
-              icon={<RefreshCw />}
-            />
-            <Stat
-              title="Selesai"
-              value={reports.filter(r => r.status === 'selesai').length}
-              icon={<CheckCircle2 />}
-            />
-          </section>
+          {activeView === 'dashboard' && (
+            <section className="stats-grid">
+              <Stat
+                title="Total Laporan"
+                value={total}
+                icon={<FileText />}
+              />
 
-          <section className="panel">
-            <div className="panel-head">
-              <div>
-                <h2>Seluruh Laporan</h2>
-                <p className="muted">
-                  Periksa laporan masuk dan tindak lanjuti statusnya.
-                </p>
-              </div>
+              <Stat
+                title="Menunggu"
+                value={reports.filter(
+                  r => r.status === 'menunggu'
+                ).length}
+                icon={<Clock3 />}
+              />
 
-              <div className="panel-actions">
-                <div className="searchbox">
-                  <Search size={16} />
-                  <input
-                    value={search}
-                    onChange={e => setSearch(e.target.value)}
-                    placeholder="Cari nomor tiket..."
-                  />
+              <Stat
+                title="Diproses"
+                value={reports.filter(
+                  r => r.status === 'diproses'
+                ).length}
+                icon={<RefreshCw />}
+              />
+
+              <Stat
+                title="Selesai"
+                value={reports.filter(
+                  r => r.status === 'selesai'
+                ).length}
+                icon={<CheckCircle2 />}
+              />
+            </section>
+          )}
+
+          {activeView === 'reports' && (
+            <section className="panel">
+              <div className="panel-head">
+                <div>
+                  <h2>Seluruh Laporan</h2>
+                  <p className="muted">
+                    Periksa laporan masuk dan tindak lanjuti statusnya.
+                  </p>
                 </div>
 
-                <button
-                  type="button"
-                  className="btn icon-btn"
-                  onClick={onRefresh}
-                  disabled={busy}
-                  title="Muat ulang"
-                >
-                  <RefreshCw size={17} />
-                </button>
+                <div className="panel-actions">
+                  <div className="searchbox">
+                    <Search size={16} />
+                    <input
+                      value={search}
+                      onChange={e => setSearch(e.target.value)}
+                      placeholder="Cari nomor tiket..."
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn icon-btn"
+                    onClick={onRefresh}
+                    disabled={busy}
+                    title="Muat ulang"
+                  >
+                    <RefreshCw size={17} />
+                  </button>
+                </div>
               </div>
-            </div>
 
-            {busy && (
-              <p className="muted small">
-                Memuat data laporan...
-              </p>
-            )}
+              {busy && (
+                <p className="muted small">
+                  Memuat data laporan...
+                </p>
+              )}
 
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Nomor Tiket</th>
-                    <th>Tanggal</th>
-                    <th>Kategori</th>
-                    <th>Nomor Terkait</th>
-                    <th>Status</th>
-                    <th>Aksi</th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  {reports.map(report => (
-                    <tr key={report.id}>
-                      <td>
-                        <b className="ticket">
-                          {report.ticket_number}
-                        </b>
-                      </td>
-
-                      <td>{dateText(report.created_at)}</td>
-                      <td>{report.category}</td>
-                      <td>{report.phone_number || '-'}</td>
-                      <td>
-                        <StatusPill status={report.status} />
-                      </td>
-
-                      <td>
-                        <button
-                          type="button"
-                          className="text-btn"
-                          onClick={() => setSelected(report)}
-                        >
-                          <Eye size={15} />
-                          Detail
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-
-                  {!reports.length && (
+              <div className="table-wrap">
+                <table>
+                  <thead>
                     <tr>
-                      <td colSpan="6" className="empty">
-                        Belum ada laporan masuk.
-                      </td>
+                      <th>Nomor Tiket</th>
+                      <th>Tanggal</th>
+                      <th>Kategori</th>
+                      <th>Nomor Terkait</th>
+                      <th>Status</th>
+                      <th>Aksi</th>
                     </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
+                  </thead>
+
+                  <tbody>
+                    {reports.map(report => (
+                      <tr key={report.id}>
+                        <td>
+                          <b className="ticket">
+                            {report.ticket_number}
+                          </b>
+                        </td>
+
+                        <td>{dateText(report.created_at)}</td>
+                        <td>{report.category}</td>
+                        <td>{report.phone_number || '-'}</td>
+                        <td>
+                          <StatusPill status={report.status} />
+                        </td>
+
+                        <td>
+                          <button
+                            type="button"
+                            className="text-btn"
+                            onClick={() => setSelected(report)}
+                          >
+                            <Eye size={15} />
+                            Detail
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+
+                    {!reports.length && (
+                      <tr>
+                        <td colSpan="6" className="empty">
+                          Belum ada laporan masuk.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
         </div>
 
         <footer>
@@ -1060,7 +1072,6 @@ function AdminDashboard({
     </div>
   );
 }
-
 /* =========================================
    PUBLIC REPORT FORM
    ========================================= */
