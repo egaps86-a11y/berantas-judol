@@ -54,7 +54,7 @@ function StatusPill({ status }) {
   );
 }
 
-export default function App() {
+function AppContent() {
   const [session, setSession] = useState(null);
   const [profile, setProfile] = useState(null);
   const [mode, setMode] = useState('login');
@@ -1657,3 +1657,51 @@ function HelpPage({ onBack }) {
   );
 }
 
+
+
+// Menampilkan pesan jika terjadi error saat React merender halaman.
+// Ini mencegah layar hitam tanpa informasi ketika ada error runtime.
+class AppErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  componentDidCatch(error, info) {
+    console.error('BERANTAS JUDOL runtime error:', error, info);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="center-screen" style={{ padding: '24px' }}>
+          <div className="setup-card" style={{ maxWidth: '760px', width: '100%' }}>
+            <div className="brand-mark large"><ShieldCheck size={30} /></div>
+            <p className="eyebrow">TERJADI KESALAHAN APLIKASI</p>
+            <h1>BERANTAS JUDOL belum dapat dimuat</h1>
+            <p>Pesan error yang terdeteksi:</p>
+            <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', padding: '14px', borderRadius: '10px', background: '#111827', color: '#fecaca' }}>
+              {String(this.state.error?.message || this.state.error)}
+            </pre>
+            <p className="muted">Kirimkan pesan error ini agar bagian yang bermasalah bisa diperbaiki.</p>
+            <button className="btn primary" onClick={() => window.location.reload()}>Muat Ulang</button>
+          </div>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}
+
+export default function App() {
+  return (
+    <AppErrorBoundary>
+      <AppContent />
+    </AppErrorBoundary>
+  );
+}
