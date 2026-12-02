@@ -867,15 +867,33 @@ function AdminDashboard({
 
         <div className="side-label">PANEL ADMIN</div>
 
-        <div className="nav-item active">
+        <button
+          type="button"
+          className="nav-item active"
+          onClick={() => {
+            window.scrollTo({
+              top: 0,
+              behavior: 'smooth'
+            });
+          }}
+        >
           <LayoutDashboard size={18} />
           Dashboard
-        </div>
+        </button>
 
-        <div className="nav-item">
+        <button
+          type="button"
+          className="nav-item"
+          onClick={() => {
+            document.querySelector('.panel')?.scrollIntoView({
+              behavior: 'smooth',
+              block: 'start'
+            });
+          }}
+        >
           <FileText size={18} />
           Data Laporan
-        </div>
+        </button>
 
         <div className="sidebar-bottom">
           <div className="user-mini">
@@ -886,7 +904,11 @@ function AdminDashboard({
             </div>
           </div>
 
-          <button className="nav-item logout" onClick={onLogout}>
+          <button
+            type="button"
+            className="nav-item logout"
+            onClick={onLogout}
+          >
             <LogOut size={18} />
             Keluar
           </button>
@@ -949,6 +971,7 @@ function AdminDashboard({
                 </div>
 
                 <button
+                  type="button"
                   className="btn icon-btn"
                   onClick={onRefresh}
                   disabled={busy}
@@ -959,7 +982,11 @@ function AdminDashboard({
               </div>
             </div>
 
-            {busy && <p className="muted small">Memuat data laporan...</p>}
+            {busy && (
+              <p className="muted small">
+                Memuat data laporan...
+              </p>
+            )}
 
             <div className="table-wrap">
               <table>
@@ -973,6 +1000,7 @@ function AdminDashboard({
                     <th>Aksi</th>
                   </tr>
                 </thead>
+
                 <tbody>
                   {reports.map(report => (
                     <tr key={report.id}>
@@ -981,12 +1009,17 @@ function AdminDashboard({
                           {report.ticket_number}
                         </b>
                       </td>
+
                       <td>{dateText(report.created_at)}</td>
                       <td>{report.category}</td>
                       <td>{report.phone_number || '-'}</td>
-                      <td><StatusPill status={report.status} /></td>
+                      <td>
+                        <StatusPill status={report.status} />
+                      </td>
+
                       <td>
                         <button
+                          type="button"
                           className="text-btn"
                           onClick={() => setSelected(report)}
                         >
