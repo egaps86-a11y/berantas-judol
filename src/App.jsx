@@ -412,18 +412,57 @@ export default function App() {
   }
 
   async function viewEvidence(path) {
-    if (!path || profile?.role !== 'admin') return;
+  if (!path) {
+    setError('Bukti laporan tidak ditemukan.');
+    return;
+  }
+
+  // Buka tab terlebih dahulu agar tidak diblokir browser.
+  const newTab = window.open('about:blank', '_blank');
+
+  if (!newTab) {
+    setError('Browser memblokir pop-up. Izinkan pop-up untuk website ini.');
+    return;
+  }
+
+  newTab.document.write('Sedang membuka bukti laporan...');
+
+  try {
+    // Jika yang tersimpan berupa URL lengkap, ambil path objeknya.
+    let filePath = path;
+
+    if (path.startsWith('http://') || path.startsWith('https://')) {
+      const marker = '/report-evidence/';
+      const position = path.indexOf(marker);
+
+      if (position !== -1) {
+        filePath = path.substring(position + marker.length).split('?')[0];
+      }
+    }
 
     const { data, error: evidenceError } = await supabase.storage
       .from('report-evidence')
-      .createSignedUrl(path, 300);
+      .createSignedUrl(filePath, 300);
 
     if (evidenceError) {
+      newTab.close();
       setError(`Bukti tidak dapat dibuka: ${evidenceError.message}`);
-    } else if (data?.signedUrl) {
-      window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
+      return;
     }
+
+    if (!data?.signedUrl) {
+      newTab.close();
+      setError('Link bukti tidak berhasil dibuat.');
+      return;
+    }
+
+    newTab.location.href = data.signedUrl;
+
+  } catch (err) {
+    newTab.close();
+    setError(`Terjadi kesalahan saat membuka bukti: ${err.message}`);
   }
+}
 
   const filteredReports = useMemo(() => {
     const keyword = search.toLowerCase();
